@@ -163,6 +163,7 @@ async function api(url, options = {}) {
 /* ---------------------------------------------------------------- rendu */
 
 const STAR_OUTLINE = `<svg viewBox="0 0 24 24"><path d="M22 9.24l-7.19-.62L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21 12 17.27 18.18 21l-1.63-7.03L22 9.24ZM12 15.4l-3.76 2.27 1-4.28-3.32-2.88 4.38-.38L12 6.1l1.71 4.04 4.38.38-3.32 2.88 1 4.28L12 15.4Z"/></svg>`;
+const STAR_FILLED = `<svg viewBox="0 0 24 24"><path d="M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21 12 17.27Z"/></svg>`;
 
 function rowHTML(email) {
   const unread = !email.is_read;
@@ -185,7 +186,7 @@ function rowHTML(email) {
           }
         </div>
         <button class="row__star ${email.is_starred ? 'is-on' : ''}" data-star="${email.id}" aria-label="Suivre">
-          ${STAR_OUTLINE}
+          ${email.is_starred ? STAR_FILLED : STAR_OUTLINE}
         </button>
       </div>
     </div>`;
@@ -278,7 +279,7 @@ async function openEmail(id) {
 
   const star = $('#readStar');
   star.classList.toggle('is-on', !!email.is_starred);
-  star.querySelector('svg').style.fill = email.is_starred ? '#f9ab00' : '';
+  star.innerHTML = email.is_starred ? STAR_FILLED : STAR_OUTLINE;
 
   $('#readPanel').classList.add('is-open');
   $('#readPanel').querySelector('.read__scroll').scrollTop = 0;
@@ -297,7 +298,7 @@ async function toggleStar(id) {
     state.current.is_starred = next;
     const star = $('#readStar');
     star.classList.toggle('is-on', next);
-    star.querySelector('svg').style.fill = next ? '#f9ab00' : '';
+    star.innerHTML = next ? STAR_FILLED : STAR_OUTLINE;
   }
   await load(state.view);
 }

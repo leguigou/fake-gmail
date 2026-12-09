@@ -89,6 +89,7 @@ button { cursor: pointer; }
   min-width: 0;
   border: 0; outline: none; background: transparent;
   font-size: 15px; color: var(--text);
+  text-overflow: ellipsis;
 }
 .searchbar input::placeholder { color: #5f6368; }
 .searchbar .spark { color: #1f1f1f; opacity: .75; }
