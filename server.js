@@ -1,0 +1,435 @@
+'use strict';
+
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
+const crypto = require('node:crypto');
+
+const PORT = Number(process.env.PORT || 3000);
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
+
+fs.mkdirSync(DATA_DIR, { recursive: true });
+
+const db = new DatabaseSync(path.join(DATA_DIR, 'mail.db'));
+db.exec('PRAGMA journal_mode = WAL;');
+db.exec(`
+  CREATE TABLE IF NOT EXISTS emails (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    sender_name  TEXT    NOT NULL,
+    sender_email TEXT    NOT NULL DEFAULT '',
+    recipient    TEXT    NOT NULL DEFAULT '',
+    subject      TEXT    NOT NULL DEFAULT '',
+    body         TEXT    NOT NULL DEFAULT '',
+    label        TEXT    NOT NULL DEFAULT 'Boîte de réception',
+    folder       TEXT    NOT NULL DEFAULT 'inbox',
+    scheduled_at TEXT    NOT NULL,
+    is_read      INTEGER NOT NULL DEFAULT 0,
+    is_starred   INTEGER NOT NULL DEFAULT 0,
+    verified     INTEGER NOT NULL DEFAULT 0,
+    created_at   TEXT    NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_emails_sched ON emails (scheduled_at);
+`);
+
+/* ---------------------------------------------------------------- helpers */
+
+const json = (res, code, payload) => {
+  const body = JSON.stringify(payload);
+  res.writeHead(code, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+  });
+  res.end(body);
+};
+
+const readBody = (req) =>
+  new Promise((resolve, reject) => {
+    let raw = '';
+    req.on('data', (c) => {
+      raw += c;
+      if (raw.length > 1_000_000) reject(new Error('payload too large'));
+    });
+    req.on('end', () => {
+      if (!raw) return resolve({});
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        reject(new Error('invalid JSON'));
+      }
+    });
+    req.on('error', reject);
+  });
+
+const nowISO = () => new Date().toISOString();
+
+const clean = (v, max = 500) => String(v ?? '').slice(0, max);
+
+function normaliseDate(value) {
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return nowISO();
+  return d.toISOString();
+}
+
+function badgeCounts() {
+  const row = db
+    .prepare(
+      `SELECT
+         SUM(CASE WHEN folder='inbox' AND scheduled_at <= ? AND is_read = 0 THEN 1 ELSE 0 END) AS inbox,
+         SUM(CASE WHEN folder='inbox' AND scheduled_at <= ? THEN 1 ELSE 0 END) AS total,
+         SUM(CASE WHEN folder='inbox' AND scheduled_at >  ? THEN 1 ELSE 0 END) AS scheduled,
+         SUM(CASE WHEN is_starred = 1 AND folder != 'trash' THEN 1 ELSE 0 END)    AS starred,
+         SUM(CASE WHEN folder='trash' THEN 1 ELSE 0 END)                          AS trash
+       FROM emails`
+    )
+    .get(nowISO(), nowISO(), nowISO());
+  return {
+    inbox: row.inbox || 0,
+    total: row.total || 0,
+    scheduled: row.scheduled || 0,
+    starred: row.starred || 0,
+    trash: row.trash || 0,
+  };
+}
+
+function listEmails(view) {
+  const now = nowISO();
+  switch (view) {
+    case 'scheduled':
+      return db
+        .prepare(
+          `SELECT * FROM emails WHERE scheduled_at > ? AND folder != 'trash'
+           ORDER BY scheduled_at ASC`
+        )
+        .all(now);
+    case 'starred':
+      return db
+        .prepare(
+          `SELECT * FROM emails WHERE is_starred = 1 AND folder != 'trash'
+           ORDER BY scheduled_at DESC`
+        )
+        .all();
+    case 'trash':
+      return db
+        .prepare(`SELECT * FROM emails WHERE folder = 'trash' ORDER BY scheduled_at DESC`)
+        .all();
+    case 'all':
+      return db.prepare(`SELECT * FROM emails ORDER BY scheduled_at DESC`).all();
+    default:
+      return db
+        .prepare(
+          `SELECT * FROM emails WHERE folder = 'inbox' AND scheduled_at <= ?
+           ORDER BY scheduled_at DESC`
+        )
+        .all(now);
+  }
+}
+
+function getEmail(id) {
+  return db.prepare('SELECT * FROM emails WHERE id = ?').get(id);
+}
+
+/* -------------------------------------------------------------- seed data */
+
+function seedIfEmpty() {
+  const { n } = db.prepare('SELECT COUNT(*) AS n FROM emails').get();
+  if (n > 0) return;
+  const at = (minutesAgo) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
+  const rows = [
+    {
+      sender_name: 'Festival de Cannes',
+      sender_email: 'selection@festival-cannes.fr',
+      recipient: 'camille@atelier-lumiere.fr',
+      subject: 'Votre accréditation est confirmée',
+      body: `Bonjour Camille,
+
+Nous avons le plaisir de vous confirmer votre accréditation pour la 79e édition.
+
+Votre badge vous attend au guichet C, à partir du 12 mai à 9h00, sur présentation d'une pièce d'identité.
+
+Projections presse : 8h30 et 22h30, salle Debussy.
+
+Bien cordialement,
+Le service des accréditations`,
+      label: 'Boîte de réception',
+      verified: 1,
+      is_read: 0,
+      is_starred: 1,
+      scheduled_at: at(31),
+    },
+    {
+      sender_name: 'Studio Lumière',
+      sender_email: 'production@studiolumiere.fr',
+      recipient: 'camille@atelier-lumiere.fr',
+      subject: "Planning de tournage — semaine 12",
+      body: `Bonjour,
+
+Le planning de la semaine 12 est disponible. Trois changements à noter :
+
+- mardi : plateau 2 déplacé à 7h00
+- mercredi : raccord lumière avec l'équipe SFX
+- jeudi : séquence 48 tournée en extérieur, prévoir les filtres ND
+
+Le régisseur vous enverra la feuille de service définitive vendredi.
+
+À bientôt,
+Studio Lumière`,
+      label: 'Boîte de réception',
+      verified: 0,
+      is_read: 0,
+      is_starred: 0,
+      scheduled_at: at(120),
+    },
+    {
+      sender_name: 'Ciné Club du Jeudi',
+      sender_email: 'contact@cineclub-jeudi.fr',
+      recipient: 'camille@atelier-lumiere.fr',
+      subject: 'Séance du 11 : "Les Lumières de la ville"',
+      body: `Bonjour à tous,
+
+Jeudi 11 à 20h30, nous projetons "Les Lumières de la ville" (1931), version restaurée 4K.
+
+La séance sera suivie d'une discussion avec la restauratrice.
+
+Entrée libre dans la limite des places disponibles.
+
+L'équipe du Ciné Club`,
+      label: 'Boîte de réception',
+      verified: 0,
+      is_read: 1,
+      is_starred: 1,
+      scheduled_at: at(26 * 60),
+    },
+    {
+      sender_name: 'Location Caméra Paris',
+      sender_email: 'devis@location-camera.fr',
+      recipient: 'camille@atelier-lumiere.fr',
+      subject: 'Devis ARRI Alexa 35 — retour signé',
+      body: `Bonjour,
+
+Vous trouverez ci-joint le devis signé pour la location de l'ARRI Alexa 35 du 14 au 21 mars.
+
+Montant total : 4 850,00 € HT, caution 12 000 €.
+
+Le matériel sera retiré à l'agence de Montreuil avec un créneau confirmé la veille.
+
+Cordialement,
+Location Caméra Paris`,
+      label: 'Achats',
+      verified: 0,
+      is_read: 1,
+      is_starred: 0,
+      scheduled_at: at(2 * 24 * 60 + 180),
+    },
+    {
+      sender_name: 'Maison du Film',
+      sender_email: 'appels@maisondufilm.fr',
+      recipient: 'camille@atelier-lumiere.fr',
+      subject: 'Appel à projets — courts-métrages 2027',
+      body: `Bonjour,
+
+L'appel à projets pour les courts-métrages 2027 est ouvert jusqu'au 30 avril.
+
+Aide plafonnée à 35 000 € par projet. Dossier à déposer en ligne.
+
+Toutes les informations sont sur notre site.
+
+Maison du Film`,
+      label: 'Boîte de réception',
+      verified: 1,
+      is_read: 0,
+      is_starred: 0,
+      scheduled_at: at(3 * 24 * 60),
+    },
+    {
+      sender_name: 'Camille Aubert',
+      sender_email: 'camille@atelier-lumiere.fr',
+      recipient: 'direction@atelier-lumiere.fr',
+      subject: 'Note de production — décors du chapitre 2',
+      body: `Bonjour,
+
+Le décor du chapitre 2 doit être validé avant vendredi : les essais couleur sont prêts.
+
+Je propose une réunion à 14h00 en salle de projection.
+
+Camille`,
+      label: 'Boîte de réception',
+      verified: 0,
+      is_read: 0,
+      is_starred: 0,
+      scheduled_at: new Date(Date.now() + 45 * 60_000).toISOString(),
+    },
+  ];
+
+  const insert = db.prepare(
+    `INSERT INTO emails
+      (sender_name, sender_email, recipient, subject, body, label, folder,
+       scheduled_at, is_read, is_starred, verified, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'inbox', ?, ?, ?, ?, ?)`
+  );
+  for (const r of rows) {
+    insert.run(
+      r.sender_name,
+      r.sender_email,
+      r.recipient,
+      r.subject,
+      r.body,
+      r.label,
+      r.scheduled_at,
+      r.is_read,
+      r.is_starred,
+      r.verified,
+      nowISO()
+    );
+  }
+  console.log('[seed] %d faux emails créés', rows.length);
+}
+
+seedIfEmpty();
+
+/* --------------------------------------------------------------- routing */
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.json': 'application/json; charset=utf-8',
+};
+
+function serveStatic(req, res, urlPath) {
+  const rel = urlPath === '/' ? '/index.html' : urlPath;
+  const filePath = path.join(PUBLIC_DIR, path.normalize(rel).replace(/^(\.\.[/\\])+/, ''));
+  if (!filePath.startsWith(PUBLIC_DIR)) {
+    res.writeHead(403).end('forbidden');
+    return;
+  }
+  fs.readFile(filePath, (err, buf) => {
+    if (err) {
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end('not found');
+      return;
+    }
+    res.writeHead(200, {
+      'content-type': MIME[path.extname(filePath)] || 'application/octet-stream',
+      'cache-control': 'no-cache',
+    });
+    res.end(buf);
+  });
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  const p = url.pathname;
+
+  try {
+    if (p === '/api/state' && req.method === 'GET') {
+      const view = url.searchParams.get('view') || 'inbox';
+      return json(res, 200, {
+        view,
+        now: nowISO(),
+        emails: listEmails(view),
+        counts: badgeCounts(),
+      });
+    }
+
+    if (p === '/api/counts' && req.method === 'GET') {
+      return json(res, 200, { counts: badgeCounts(), now: nowISO() });
+    }
+
+    if (p === '/api/emails' && req.method === 'POST') {
+      const b = await readBody(req);
+      if (!clean(b.sender_name).trim() || !clean(b.subject).trim()) {
+        return json(res, 400, { error: 'sender_name et subject sont requis' });
+      }
+      const info = db
+        .prepare(
+          `INSERT INTO emails
+            (sender_name, sender_email, recipient, subject, body, label, folder,
+             scheduled_at, is_read, is_starred, verified, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'inbox', ?, 0, ?, ?, ?)`
+        )
+        .run(
+          clean(b.sender_name, 120).trim(),
+          clean(b.sender_email, 160).trim(),
+          clean(b.recipient, 160).trim(),
+          clean(b.subject, 300).trim(),
+          clean(b.body, 20000),
+          clean(b.label, 60).trim() || 'Boîte de réception',
+          normaliseDate(b.scheduled_at),
+          b.is_starred ? 1 : 0,
+          b.verified ? 1 : 0,
+          nowISO()
+        );
+      const email = getEmail(Number(info.lastInsertRowid));
+      return json(res, 201, { email, counts: badgeCounts() });
+    }
+
+    const m = p.match(/^\/api\/emails\/(\d+)$/);
+    if (m) {
+      const id = Number(m[1]);
+      const email = getEmail(id);
+      if (!email) return json(res, 404, { error: 'introuvable' });
+
+      if (req.method === 'GET') {
+        if (!email.is_read) db.prepare('UPDATE emails SET is_read = 1 WHERE id = ?').run(id);
+        return json(res, 200, {
+          email: { ...email, is_read: 1 },
+          counts: badgeCounts(),
+        });
+      }
+
+      if (req.method === 'PATCH') {
+        const b = await readBody(req);
+        const sets = [];
+        const values = [];
+        if ('is_read' in b) {
+          sets.push('is_read = ?');
+          values.push(b.is_read ? 1 : 0);
+        }
+        if ('is_starred' in b) {
+          sets.push('is_starred = ?');
+          values.push(b.is_starred ? 1 : 0);
+        }
+        if ('folder' in b) {
+          const folder = ['inbox', 'trash'].includes(b.folder) ? b.folder : 'inbox';
+          sets.push('folder = ?');
+          values.push(folder);
+        }
+        if (b.scheduled_at) {
+          sets.push('scheduled_at = ?');
+          values.push(normaliseDate(b.scheduled_at));
+        }
+        if (!sets.length) return json(res, 400, { error: 'rien à mettre à jour' });
+        values.push(id);
+        db.prepare(`UPDATE emails SET ${sets.join(', ')} WHERE id = ?`).run(...values);
+        return json(res, 200, { email: getEmail(id), counts: badgeCounts() });
+      }
+
+      if (req.method === 'DELETE') {
+        if (url.searchParams.get('hard') === '1') {
+          db.prepare('DELETE FROM emails WHERE id = ?').run(id);
+          return json(res, 200, { deleted: true, counts: badgeCounts() });
+        }
+        db.prepare("UPDATE emails SET folder = 'trash' WHERE id = ?").run(id);
+        return json(res, 200, { email: getEmail(id), counts: badgeCounts() });
+      }
+    }
+
+    if (p.startsWith('/api/')) return json(res, 404, { error: 'route inconnue' });
+
+    return serveStatic(req, res, p);
+  } catch (err) {
+    console.error('[error]', err);
+    return json(res, 500, { error: err.message });
+  }
+});
+
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`Cinemail listening on http://0.0.0.0:${PORT} (data: ${DATA_DIR})`);
+  console.log(`instance ${crypto.randomUUID().slice(0, 8)}`);
+});

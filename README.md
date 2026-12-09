@@ -1,0 +1,59 @@
+# Cinemail
+
+Boîte de réception fictive pour le cinéma. L'interface reproduit l'application Gmail
+mobile (thème clair, français) : liste des messages, vue de lecture, tiroir latéral,
+et un écran de rédaction qui permet de créer un message avec expéditeur, destinataire,
+objet, corps, libellé et date d'envoi.
+
+Les messages dont la date d'envoi est dans le futur n'apparaissent pas dans la boîte
+de réception : ils restent dans **Planifiés** jusqu'à l'heure prévue.
+
+## Stack
+
+- Node.js 24, aucune dépendance npm (`node:http` + `node:sqlite`)
+- SQLite dans un volume Docker (`/data/mail.db`)
+- Front statique en HTML/CSS/JS, mobile-first (430 px max)
+
+## Lancer en local
+
+```bash
+PORT=3000 DATA_DIR=./data node server.js
+# http://localhost:3000
+```
+
+La base est créée au premier démarrage et peuplée de quelques messages d'exemple.
+Supprimer `data/mail.db` repart d'une base vide (et la repeuple).
+
+## Données
+
+Table `emails` :
+
+| colonne | rôle |
+| --- | --- |
+| `sender_name`, `sender_email` | expéditeur affiché |
+| `recipient` | destinataire |
+| `subject`, `body` | contenu (le corps est du texte brut) |
+| `label` | libellé affiché en pastille |
+| `folder` | `inbox` ou `trash` |
+| `scheduled_at` | date d'arrivée (ISO 8601, UTC) |
+| `is_read`, `is_starred`, `verified` | états |
+
+## API
+
+| méthode | route | rôle |
+| --- | --- | --- |
+| `GET` | `/api/state?view=inbox\|scheduled\|starred\|trash\|all` | liste + compteurs |
+| `GET` | `/api/emails/:id` | contenu d'un message (le marque comme lu) |
+| `POST` | `/api/emails` | création (`sender_name`, `subject` obligatoires) |
+| `PATCH` | `/api/emails/:id` | `is_read`, `is_starred`, `folder`, `scheduled_at` |
+| `DELETE` | `/api/emails/:id` | corbeille (`?hard=1` pour supprimer) |
+
+## Déploiement
+
+```bash
+docker compose up -d --build
+```
+
+L'app écoute sur le port 3000. En production, le routage du domaine et le certificat
+sont gérés par la plateforme (Dokploy + Traefik) ; le volume `cinemail_data` conserve
+la base entre les déploiements.

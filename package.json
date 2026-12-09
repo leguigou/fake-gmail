@@ -1,0 +1,13 @@
+{
+  "name": "cinemail",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Boîte mail fictive pour le cinéma — design Gmail mobile",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

@@ -1,0 +1,552 @@
+/* Cinemail — logique cliente */
+
+const $ = (sel) => document.querySelector(sel);
+const app = $('#app');
+const listEl = $('#list');
+const toastEl = $('#toast');
+
+const AVATAR_COLORS = ['#1a73e8', '#c5221f', '#188038', '#e37400', '#8430ce', '#00838f', '#b3261e', '#5f6368'];
+
+const state = {
+  view: 'inbox',
+  emails: [],
+  counts: { inbox: 0, total: 0, scheduled: 0, starred: 0, trash: 0 },
+  current: null,
+  query: '',
+  me: 'camille@atelier-lumiere.fr',
+};
+
+const TEMPLATES = [
+  {
+    name: 'Confirmation d’accréditation',
+    subject: 'Votre accréditation est confirmée',
+    sender: 'Festival de Cannes',
+    label: 'Boîte de réception',
+    body: `Bonjour,
+
+Nous avons le plaisir de vous confirmer votre accréditation.
+
+Votre badge vous attend à l'accueil, dès l'ouverture, sur présentation d'une pièce d'identité.
+
+Bien cordialement,
+Le service des accréditations`,
+  },
+  {
+    name: 'Convocation au tournage',
+    subject: 'Convocation plateau — lundi 7h00',
+    sender: 'Studio Lumière',
+    label: 'Tournage',
+    body: `Bonjour,
+
+Rendez-vous lundi à 7h00, plateau 2, pour la séquence 48.
+
+Prévoir : costume de scène, filtres ND, batterie de secours.
+
+La feuille de service est en pièce jointe au planning.
+
+Bonne journée,
+La régie`,
+  },
+  {
+    name: 'Invitation avant-première',
+    subject: 'Invitation — avant-première le 18 à 20h30',
+    sender: 'Les Films du Nord',
+    label: 'Bande annonce',
+    body: `Bonjour,
+
+Nous serions ravis de vous compter parmi nous pour l'avant-première, le 18 à 20h30, au cinéma Le Studio.
+
+La projection sera suivie d'un échange avec l'équipe du film.
+
+Merci de confirmer votre présence avant le 14.
+
+Les Films du Nord`,
+  },
+  {
+    name: 'Rappel de séance',
+    subject: 'Rappel : votre séance de 21h15',
+    sender: 'Cinéma Le Studio',
+    label: 'Boîte de réception',
+    body: `Bonjour,
+
+Petit rappel : votre séance « Les Lumières de la ville » débute à 21h15, salle 3.
+
+Vos places sont à retirer au guichet 15 minutes avant le début.
+
+À très vite,
+Le Studio`,
+  },
+];
+
+/* ------------------------------------------------------------- utilitaires */
+
+function initials(name) {
+  const parts = (name || '?')
+    .replace(/[.'’]/g, ' ')
+    .trim()
+    .split(/[\s-]+/)
+    .filter((w) => w && !/^(de|du|des|la|le|les|et|and|the|of|&)$/i.test(w));
+  return (parts.length ? parts : [name || '?'])
+    .slice(0, 2)
+    .map((w) => w[0])
+    .join('')
+    .toUpperCase();
+}
+
+function colorFor(name) {
+  let h = 0;
+  for (const ch of name || '') h = (h * 31 + ch.charCodeAt(0)) % 9973;
+  return AVATAR_COLORS[h % AVATAR_COLORS.length];
+}
+
+function shortDate(iso, withTime = false) {
+  const d = new Date(iso);
+  const now = new Date();
+  const startOfDay = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diffDays = Math.round((startOfDay(now) - startOfDay(d)) / 86_400_000);
+  const time = d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+
+  if (withTime) {
+    if (diffDays === 0) return time;
+    if (diffDays === 1) return `Hier ${time}`;
+    return `${d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })} ${time}`;
+  }
+  if (diffDays === 0) return time;
+  if (diffDays === 1) return 'Hier';
+  if (d.getFullYear() === now.getFullYear()) {
+    return d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+  }
+  return d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: '2-digit' });
+}
+
+function longDate(iso) {
+  const d = new Date(iso);
+  const opts = {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    hour: '2-digit',
+    minute: '2-digit',
+  };
+  const txt = d.toLocaleString('fr-FR', opts);
+  return txt.charAt(0).toUpperCase() + txt.slice(1);
+}
+
+function previewOf(email) {
+  const flat = (email.body || '').replace(/\s+/g, ' ').trim();
+  return flat.length > 160 ? flat.slice(0, 160) + '…' : flat;
+}
+
+function toast(msg) {
+  toastEl.textContent = msg;
+  toastEl.classList.add('is-visible');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => toastEl.classList.remove('is-visible'), 2600);
+}
+
+async function api(url, options = {}) {
+  const res = await fetch(url, {
+    headers: { 'content-type': 'application/json' },
+    ...options,
+  });
+  if (!res.ok) {
+    let msg = `Erreur ${res.status}`;
+    try {
+      const body = await res.json();
+      if (body.error) msg = body.error;
+    } catch {}
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+/* ---------------------------------------------------------------- rendu */
+
+const STAR_OUTLINE = `<svg viewBox="0 0 24 24"><path d="M22 9.24l-7.19-.62L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21 12 17.27 18.18 21l-1.63-7.03L22 9.24ZM12 15.4l-3.76 2.27 1-4.28-3.32-2.88 4.38-.38L12 6.1l1.71 4.04 4.38.38-3.32 2.88 1 4.28L12 15.4Z"/></svg>`;
+
+function rowHTML(email) {
+  const unread = !email.is_read;
+  const dateIso = email.scheduled_at;
+  return `
+    <div class="row ${unread ? 'is-unread' : ''}" data-id="${email.id}">
+      <div class="row__avatar" style="background:${colorFor(email.sender_name)}">${initials(email.sender_name)}</div>
+      <div class="row__body">
+        <span class="row__name">${escapeHTML(email.sender_name)}</span>
+        <span class="row__subject">${escapeHTML(email.subject || '(sans objet)')}</span>
+        <span class="row__preview">${escapeHTML(previewOf(email))}</span>
+      </div>
+      <div class="row__meta">
+        <div class="row__dateline">
+          <span class="row__date">${shortDate(dateIso, state.view === 'scheduled')}</span>
+          ${
+            state.view === 'scheduled'
+              ? '<svg class="row__clock" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16Zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67V7Z"/></svg>'
+              : `<span class="row__dot ${unread ? '' : 'row__dot--off'}"></span>`
+          }
+        </div>
+        <button class="row__star ${email.is_starred ? 'is-on' : ''}" data-star="${email.id}" aria-label="Suivre">
+          ${STAR_OUTLINE}
+        </button>
+      </div>
+    </div>`;
+}
+
+function escapeHTML(str) {
+  return String(str ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+const EMPTY = {
+  inbox: ['Boîte de réception vide', 'Créez votre premier message avec « Nouveau message ».'],
+  scheduled: ['Aucun message planifié', 'Choisissez une date future dans le formulaire pour le voir ici.'],
+  starred: ['Aucun message suivi', 'Touchez l’étoile d’un message pour le garder sous la main.'],
+  trash: ['La corbeille est vide', 'Les messages supprimés apparaîtront ici.'],
+};
+
+function render() {
+  const q = state.query.trim().toLowerCase();
+  const emails = q
+    ? state.emails.filter((e) =>
+        [e.sender_name, e.subject, e.preview || '', e.body, e.sender_email]
+          .join(' ')
+          .toLowerCase()
+          .includes(q)
+      )
+    : state.emails;
+
+  if (!emails.length) {
+    const [title, sub] = q
+      ? ['Aucun résultat', `Rien ne correspond à « ${escapeHTML(state.query)} ».`]
+      : EMPTY[state.view] || EMPTY.inbox;
+    listEl.innerHTML = `<div class="empty"><strong>${title}</strong>${sub}</div>`;
+  } else {
+    listEl.innerHTML = emails.map(rowHTML).join('');
+  }
+
+  const badge = $('#navBadge');
+  if (state.counts.inbox > 0) {
+    badge.hidden = false;
+    badge.textContent = state.counts.inbox > 99 ? '99+' : String(state.counts.inbox);
+  } else {
+    badge.hidden = true;
+  }
+
+  document.querySelectorAll('[data-count]').forEach((el) => {
+    const n = state.counts[el.dataset.count] || 0;
+    el.textContent = n ? String(n) : '';
+  });
+
+  document.querySelectorAll('.tab').forEach((tab) => {
+    tab.classList.toggle('is-active', tab.dataset.tab === state.view);
+  });
+  document.querySelectorAll('[data-drawer]').forEach((item) => {
+    item.classList.toggle('is-active', item.dataset.drawer === state.view);
+  });
+}
+
+/* ---------------------------------------------------------------- data */
+
+async function load(view = state.view) {
+  state.view = view;
+  const data = await api(`/api/state?view=${encodeURIComponent(view)}`);
+  state.emails = data.emails;
+  state.counts = data.counts;
+  render();
+}
+
+async function openEmail(id) {
+  const data = await api(`/api/emails/${id}`);
+  const email = data.email;
+  state.current = email;
+  state.counts = data.counts;
+
+  const av = $('#readAvatar');
+  av.textContent = initials(email.sender_name);
+  av.style.background = colorFor(email.sender_name);
+
+  $('#readSubject').textContent = email.subject || '(sans objet)';
+  $('#readSender').textContent = email.sender_name;
+  $('#readSender').title = email.sender_email || '';
+  $('#readTo').textContent =
+    email.recipient && email.recipient.toLowerCase() !== state.me.toLowerCase()
+      ? email.recipient
+      : 'moi';
+  $('#readDate').textContent = shortDate(email.scheduled_at);
+  $('#readDate').title = longDate(email.scheduled_at);
+  $('#readBody').textContent = email.body || '';
+  $('#readLabel').textContent = email.label || 'Boîte de réception';
+  $('#readVerified').style.display = email.verified ? '' : 'none';
+
+  const star = $('#readStar');
+  star.classList.toggle('is-on', !!email.is_starred);
+  star.querySelector('svg').style.fill = email.is_starred ? '#f9ab00' : '';
+
+  $('#readPanel').classList.add('is-open');
+  $('#readPanel').querySelector('.read__scroll').scrollTop = 0;
+  render();
+}
+
+const closeRead = () => $('#readPanel').classList.remove('is-open');
+
+/* ------------------------------------------------------------- actions */
+
+async function toggleStar(id) {
+  const email = state.emails.find((e) => String(e.id) === String(id)) || state.current;
+  const next = !(email && email.is_starred);
+  await api(`/api/emails/${id}`, { method: 'PATCH', body: JSON.stringify({ is_starred: next }) });
+  if (state.current && String(state.current.id) === String(id)) {
+    state.current.is_starred = next;
+    const star = $('#readStar');
+    star.classList.toggle('is-on', next);
+    star.querySelector('svg').style.fill = next ? '#f9ab00' : '';
+  }
+  await load(state.view);
+}
+
+async function patchCurrent(payload) {
+  if (!state.current) return;
+  await api(`/api/emails/${state.current.id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+  await load(state.view);
+}
+
+/* --------------------------------------------------------------- compose */
+
+function openCompose(prefill = {}) {
+  $('#fSender').value = prefill.sender ?? 'Studio Lumière';
+  $('#fRecipient').value = prefill.recipient ?? state.me;
+  $('#fSubject').value = prefill.subject ?? '';
+  $('#fBody').value = prefill.body ?? '';
+  $('#fLabel').value = prefill.label ?? 'Boîte de réception';
+  $('#fTemplate').value = '';
+  $('#fDate').value = '';
+  updateSendLabel();
+  $('#compose').classList.add('is-open');
+  setTimeout(() => (prefill.subject ? $('#fBody') : $('#fSender')).focus(), 260);
+}
+
+function closeCompose() {
+  $('#compose').classList.remove('is-open');
+}
+
+function updateSendLabel() {
+  const value = $('#fDate').value;
+  const future = value && new Date(value).getTime() > Date.now() + 60_000;
+  $('#sendLabel').textContent = future ? 'Planifier' : 'Envoyer';
+}
+
+async function submitCompose() {
+  const sender = $('#fSender').value.trim();
+  const recipient = $('#fRecipient').value.trim();
+  const subject = $('#fSubject').value.trim();
+  const body = $('#fBody').value;
+  const label = $('#fLabel').value;
+  const when = $('#fDate').value;
+
+  if (!sender || !subject) {
+    toast('Il manque l’expéditeur ou l’objet');
+    return;
+  }
+
+  let iso = when ? new Date(when) : new Date();
+  if (Number.isNaN(iso.getTime()) || iso.getTime() < Date.now() - 60_000) iso = new Date();
+
+  try {
+    await api('/api/emails', {
+      method: 'POST',
+      body: JSON.stringify({
+        sender_name: sender,
+        sender_email: `${sender.toLowerCase().replace(/[^a-z0-9]+/gi, '.').replace(/^\.|\.$/g, '')}@cinema.fr`,
+        recipient,
+        subject,
+        body,
+        label,
+        scheduled_at: iso.toISOString(),
+      }),
+    });
+    closeCompose();
+    const future = iso.getTime() > Date.now() + 60_000;
+    toast(future ? 'Message planifié' : 'Message reçu');
+    await load(future ? 'scheduled' : 'inbox');
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+/* --------------------------------------------------------------- events */
+
+$('#btnMenu').addEventListener('click', () => app.classList.add('is-drawer-open'));
+$('#scrim').addEventListener('click', () => {
+  app.classList.remove('is-drawer-open');
+  closeCompose();
+});
+
+$('#tabs').addEventListener('click', (e) => {
+  const tab = e.target.closest('.tab');
+  if (tab) load(tab.dataset.tab);
+});
+
+$('#drawer').addEventListener('click', (e) => {
+  const item = e.target.closest('[data-drawer]');
+  if (!item) return;
+  app.classList.remove('is-drawer-open');
+  const target = item.dataset.drawer;
+  if (target.startsWith('label:')) {
+    const label = target.slice(6);
+    state.query = '';
+    $('#search').value = '';
+    api('/api/state?view=all').then((data) => {
+      state.view = 'inbox';
+      state.counts = data.counts;
+      state.emails = data.emails.filter((m) => m.label === label && m.folder !== 'trash');
+      render();
+    });
+    return;
+  }
+  load(target);
+});
+
+listEl.addEventListener('click', async (e) => {
+  const starBtn = e.target.closest('[data-star]');
+  if (starBtn) {
+    e.stopPropagation();
+    await toggleStar(starBtn.dataset.star);
+    return;
+  }
+  const row = e.target.closest('.row');
+  if (row) await openEmail(row.dataset.id);
+});
+
+$('#btnBack').addEventListener('click', async () => {
+  closeRead();
+  await load(state.view);
+});
+
+$('#readStar').addEventListener('click', async () => {
+  if (state.current) await toggleStar(state.current.id);
+});
+
+$('#btnArchive').addEventListener('click', async () => {
+  await patchCurrent({ folder: 'trash', is_read: 1 });
+  closeRead();
+  toast('Message archivé');
+});
+
+$('#btnDelete').addEventListener('click', async () => {
+  await patchCurrent({ folder: 'trash' });
+  closeRead();
+  toast('Message placé dans la corbeille');
+});
+
+$('#btnUnread').addEventListener('click', async () => {
+  await patchCurrent({ is_read: 0 });
+  closeRead();
+  toast('Marqué comme non lu');
+});
+
+$('#btnReply').addEventListener('click', () => {
+  const m = state.current;
+  if (!m) return;
+  openCompose({
+    sender: 'Camille Aubert',
+    recipient: m.sender_email || state.me,
+    subject: /^re\s*:/i.test(m.subject) ? m.subject : `Re: ${m.subject}`,
+    label: m.label,
+  });
+});
+
+$('#btnForward').addEventListener('click', () => {
+  const m = state.current;
+  if (!m) return;
+  openCompose({
+    sender: 'Camille Aubert',
+    recipient: '',
+    subject: `Tr: ${m.subject}`,
+    body: `\n\n---------- Message transféré ----------\nDe : ${m.sender_name} <${m.sender_email}>\n\n${m.body}`,
+    label: m.label,
+  });
+});
+
+$('#btnCompose').addEventListener('click', () => openCompose());
+$('#btnCloseCompose').addEventListener('click', closeCompose);
+$('#btnCancelCompose').addEventListener('click', closeCompose);
+$('#btnSend').addEventListener('click', () => submitCompose());
+$('#fDate').addEventListener('input', updateSendLabel);
+
+$('#fTemplate').addEventListener('change', (e) => {
+  const tpl = TEMPLATES.find((t) => t.name === e.target.value);
+  if (!tpl) return;
+  $('#fSender').value = tpl.sender;
+  $('#fSubject').value = tpl.subject;
+  $('#fBody').value = tpl.body;
+  $('#fLabel').value = tpl.label;
+});
+
+$('#btnCompose').addEventListener('click', () => {
+  const list = $('#fTemplate');
+  if (list.options.length <= 1) {
+    TEMPLATES.forEach((t) => list.add(new Option(t.name, t.name)));
+  }
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if ($('#compose').classList.contains('is-open')) return closeCompose();
+  if ($('#readPanel').classList.contains('is-open')) return closeRead();
+  app.classList.remove('is-drawer-open');
+});
+
+/* --------------------------------------------------------------- search */
+
+let searchTimer;
+$('#search').addEventListener('input', (e) => {
+  clearTimeout(searchTimer);
+  const value = e.target.value;
+  searchTimer = setTimeout(async () => {
+    state.query = value;
+    if (value.trim() && state.view !== 'all') {
+      const data = await api('/api/state?view=all');
+      state.emails = data.emails;
+      state.counts = data.counts;
+    }
+    if (!value.trim() && state.view === 'all') {
+      state.view = 'inbox';
+      return load('inbox');
+    }
+    render();
+  }, 150);
+});
+
+/* ---------------------------------------------- rafraîchissement doux */
+
+setInterval(async () => {
+  if ($('#compose').classList.contains('is-open') || state.query) return;
+  try {
+    const data = await api('/api/state?view=' + encodeURIComponent(state.view));
+    const prevLen = state.emails.length;
+    const changed =
+      data.emails.length !== prevLen ||
+      data.counts.inbox !== state.counts.inbox ||
+      data.counts.scheduled !== state.counts.scheduled;
+    state.counts = data.counts;
+    if (changed) {
+      state.emails = data.emails;
+      render();
+      if (state.view === 'inbox' && data.emails.length > prevLen) {
+        toast('Nouveau message reçu');
+      }
+    } else {
+      document.querySelectorAll('[data-count]').forEach((el) => {
+        const n = state.counts[el.dataset.count] || 0;
+        el.textContent = n ? String(n) : '';
+      });
+    }
+  } catch {}
+}, 20000);
+
+/* ----------------------------------------------------------------- boot */
+
+load('inbox').catch((err) => {
+  listEl.innerHTML = `<div class="empty"><strong>Connexion impossible</strong>${err.message}</div>`;
+});

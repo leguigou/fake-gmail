@@ -1,0 +1,15 @@
+services:
+  cinemail:
+    build: .
+    restart: unless-stopped
+    environment:
+      - PORT=3000
+      - DATA_DIR=/data
+    volumes:
+      - cinemail_data:/data
+    expose:
+      - "3000"
+
+volumes:
+  cinemail_data:
+    name: cinemail_data
