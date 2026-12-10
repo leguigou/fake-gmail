@@ -167,7 +167,7 @@ async function api(url, options = {}) {
 const STAR_OUTLINE = `<svg viewBox="0 0 24 24"><path d="M22 9.24l-7.19-.62L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21 12 17.27 18.18 21l-1.63-7.03L22 9.24ZM12 15.4l-3.76 2.27 1-4.28-3.32-2.88 4.38-.38L12 6.1l1.71 4.04 4.38.38-3.32 2.88 1 4.28L12 15.4Z"/></svg>`;
 const STAR_FILLED = `<svg viewBox="0 0 24 24"><path d="M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21 12 17.27Z"/></svg>`;
 
-const CHEV = `<svg class="chev" viewBox="0 0 24 24"><path d="M7 5.5 18 12 7 18.5 11 12Z"/></svg>`;
+const CHEV = `<svg class="chev" viewBox="0 0 24 24"><path d="M2 3.5H16L22 12L16 20.5H2L8 12Z"/></svg>`;
 const PERSON_SVG = `<svg viewBox="0 0 24 24"><path d="M12 12a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9Zm0 2c-4.42 0-8 2.02-8 4.5V20h16v-1.5c0-2.48-3.58-4.5-8-4.5Z"/></svg>`;
 
 function avatarInner(avatar) {
