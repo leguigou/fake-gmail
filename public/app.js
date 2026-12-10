@@ -208,6 +208,14 @@ const EMPTY = {
   trash: ['La corbeille est vide', 'Les messages supprimés apparaîtront ici.'],
 };
 
+const VIEW_TITLES = {
+  inbox: 'Principale',
+  scheduled: 'Planifiés',
+  starred: 'Messages suivis',
+  trash: 'Corbeille',
+  all: 'Tous les messages',
+};
+
 function render() {
   const q = state.query.trim().toLowerCase();
   const emails = q
@@ -244,6 +252,7 @@ function render() {
   document.querySelectorAll('.tab').forEach((tab) => {
     tab.classList.toggle('is-active', tab.dataset.tab === state.view);
   });
+  $('#viewTitle').textContent = state.title || VIEW_TITLES[state.view] || 'Principale';
   document.querySelectorAll('[data-drawer]').forEach((item) => {
     item.classList.toggle('is-active', item.dataset.drawer === state.view);
   });
@@ -253,6 +262,7 @@ function render() {
 
 async function load(view = state.view) {
   state.view = view;
+  state.title = null;
   const data = await api(`/api/state?view=${encodeURIComponent(view)}`);
   state.emails = data.emails;
   state.counts = data.counts;
@@ -388,9 +398,8 @@ $('#scrim').addEventListener('click', () => {
   closeCompose();
 });
 
-$('#tabs').addEventListener('click', (e) => {
-  const tab = e.target.closest('.tab');
-  if (tab) load(tab.dataset.tab);
+$('#tabs').addEventListener('click', () => {
+  if (state.view !== 'inbox') load('inbox');
 });
 
 $('#drawer').addEventListener('click', (e) => {
@@ -404,6 +413,7 @@ $('#drawer').addEventListener('click', (e) => {
     $('#search').value = '';
     api('/api/state?view=all').then((data) => {
       state.view = 'inbox';
+      state.title = label;
       state.counts = data.counts;
       state.emails = data.emails.filter((m) => m.label === label && m.folder !== 'trash');
       render();
