@@ -297,28 +297,29 @@ function render() {
     : state.emails;
 
   let bundles = '';
+  const bundled = new Set();
   if (state.view === 'inbox' && !q && !state.title) {
     const groups = new Map();
     for (const m of state.emails) {
       if (!m.label || m.label === 'Boîte de réception') continue;
+      if (!CATEGORIES[m.label]) continue;
       if (!groups.has(m.label)) groups.set(m.label, []);
       groups.get(m.label).push(m);
     }
-    bundles = [...groups.entries()]
-      .filter(([label]) => CATEGORIES[label])
-      .map(([label, items]) => bundleHTML(label, items))
-      .join('');
+    for (const label of groups.keys()) bundled.add(label);
+    bundles = [...groups.entries()].map(([label, items]) => bundleHTML(label, items)).join('');
   }
+  const visible = bundled.size ? emails.filter((m) => !bundled.has(m.label)) : emails;
 
-  if (!emails.length && !bundles) {
+  if (!visible.length && !bundles) {
     const [title, sub] = q
       ? ['Aucun résultat', `Rien ne correspond à « ${escapeHTML(state.query)} ».`]
       : EMPTY[state.view] || EMPTY.inbox;
     listEl.innerHTML = `<div class="empty"><strong>${title}</strong>${sub}</div>`;
   } else {
-    listEl.innerHTML = bundles + emails.map(rowHTML).join('');
+    listEl.innerHTML = bundles + visible.map(rowHTML).join('');
   }
-  if (!emails.length && bundles) listEl.innerHTML = bundles;
+  if (!visible.length && bundles) listEl.innerHTML = bundles;
 
   const badge = $('#navBadge');
   if (state.counts.inbox > 0) {
