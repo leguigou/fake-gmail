@@ -1,5 +1,5 @@
 /* Service worker minimal : coquille en cache, réseau d'abord. */
-const CACHE = 'cinemail-v2';
+const CACHE = 'cinemail-v3';
 const SHELL = [
   '/',
   '/style.css',
