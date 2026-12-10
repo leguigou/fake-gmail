@@ -165,6 +165,10 @@ async function api(url, options = {}) {
     headers: { 'content-type': 'application/json' },
     ...options,
   });
+  if (res.status === 401) {
+    window.location.replace('/acces');
+    throw new Error('Connexion expirée.');
+  }
   if (!res.ok) {
     let msg = `Erreur ${res.status}`;
     try {

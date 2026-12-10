@@ -4,3 +4,6 @@ data
 Dockerfile
 docker-compose.yml
 *.md
+.env
+.env.*
+.codex-attachments

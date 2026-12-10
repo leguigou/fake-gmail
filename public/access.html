@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f2f3f8">
+  <title>Code PIN · Cinemail</title>
+  <link rel="icon" type="image/svg+xml" href="/icons/favicon.svg">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/access.css">
+  <script src="/access.js" defer></script>
+</head>
+<body>
+  <main class="pin-screen">
+    <div class="pin-logo"><img src="/icons/favicon.svg" alt="Gmail" width="48" height="36"></div>
+    <h1>Code PIN</h1>
+    <p class="pin-hint" id="pinHint">Saisis ton code pour ouvrir la boîte mail.</p>
+    <form id="pinForm">
+      <label class="pin-display">
+        <input id="pinCode" type="password" inputmode="none" autocomplete="off" maxlength="8"
+          aria-label="Code PIN" aria-describedby="pinHint pinStatus" disabled>
+        <span class="pin-dots" id="pinDots" aria-hidden="true"></span>
+      </label>
+      <p class="pin-status" id="pinStatus" role="status"></p>
+      <div class="pin-pad" role="group" aria-label="Clavier numérique">
+        <button type="button" class="pin-key" data-digit="1" disabled>1</button>
+        <button type="button" class="pin-key" data-digit="2" disabled>2</button>
+        <button type="button" class="pin-key" data-digit="3" disabled>3</button>
+        <button type="button" class="pin-key" data-digit="4" disabled>4</button>
+        <button type="button" class="pin-key" data-digit="5" disabled>5</button>
+        <button type="button" class="pin-key" data-digit="6" disabled>6</button>
+        <button type="button" class="pin-key" data-digit="7" disabled>7</button>
+        <button type="button" class="pin-key" data-digit="8" disabled>8</button>
+        <button type="button" class="pin-key" data-digit="9" disabled>9</button>
+        <button type="button" class="pin-key pin-key--erase" id="pinErase" aria-label="Effacer le dernier chiffre" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 5H8L2 12l6 7h14ZM12 9l6 6m0-6-6 6"/></svg>
+        </button>
+        <button type="button" class="pin-key" data-digit="0" disabled>0</button>
+        <button type="submit" class="pin-key pin-key--submit" id="pinSubmit" aria-label="Valider le code PIN" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+        </button>
+      </div>
+    </form>
+  </main>
+</body>
+</html>

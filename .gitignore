@@ -5,3 +5,6 @@ data
 *.db-shm
 .git
 npm-debug.log
+.env
+.env.*
+!.env.example
