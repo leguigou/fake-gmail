@@ -1,5 +1,5 @@
 /* Service worker minimal : coquille en cache, réseau d'abord. */
-const CACHE = 'cinemail-v1';
+const CACHE = 'cinemail-v2';
 const SHELL = [
   '/',
   '/style.css',
@@ -7,6 +7,7 @@ const SHELL = [
   '/manifest.webmanifest',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
+  '/icons/favicon.svg',
 ];
 
 self.addEventListener('install', (event) => {
