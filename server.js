@@ -28,6 +28,7 @@ db.exec(`
     label        TEXT    NOT NULL DEFAULT 'Boîte de réception',
     folder       TEXT    NOT NULL DEFAULT 'inbox',
     scheduled_at TEXT    NOT NULL,
+    is_snoozed   INTEGER NOT NULL DEFAULT 0,
     is_read      INTEGER NOT NULL DEFAULT 0,
     is_starred   INTEGER NOT NULL DEFAULT 0,
     verified     INTEGER NOT NULL DEFAULT 0,
@@ -56,6 +57,9 @@ db.exec(`
   );
   CREATE UNIQUE INDEX IF NOT EXISTS idx_contacts_email ON contacts (lower(email)) WHERE email <> '';
 `);
+if (!db.prepare('PRAGMA table_info(emails)').all().some((column) => column.name === 'is_snoozed')) {
+  db.exec('ALTER TABLE emails ADD COLUMN is_snoozed INTEGER NOT NULL DEFAULT 0');
+}
 
 /* -------------------------------------------------------------- contacts */
 
@@ -250,34 +254,51 @@ function badgeCounts(now = nowISO()) {
   const row = db
     .prepare(
       `SELECT
-         SUM(CASE WHEN folder='inbox' AND scheduled_at <= ? AND is_read = 0 THEN 1 ELSE 0 END) AS inbox,
-         SUM(CASE WHEN folder='inbox' AND scheduled_at <= ? THEN 1 ELSE 0 END) AS total,
-         SUM(CASE WHEN folder != 'trash' AND scheduled_at > ? THEN 1 ELSE 0 END) AS scheduled,
+         SUM(CASE WHEN folder='inbox' AND scheduled_at <= :now AND is_read = 0 THEN 1 ELSE 0 END) AS inbox,
+         SUM(CASE WHEN folder='inbox' AND scheduled_at <= :now AND is_read = 0
+                  AND label NOT IN ('Promotions', 'Réseaux sociaux', 'Notifications', 'Achats') THEN 1 ELSE 0 END) AS primary_unread,
+         SUM(CASE WHEN folder='inbox' AND scheduled_at <= :now THEN 1 ELSE 0 END) AS total,
+         SUM(CASE WHEN folder != 'trash' AND scheduled_at > :now AND is_snoozed = 0 THEN 1 ELSE 0 END) AS scheduled,
+         SUM(CASE WHEN folder != 'trash' AND scheduled_at > :now AND is_snoozed = 1 THEN 1 ELSE 0 END) AS snoozed,
          SUM(CASE WHEN is_starred = 1 AND folder != 'trash' THEN 1 ELSE 0 END)    AS starred,
          SUM(CASE WHEN folder='trash' THEN 1 ELSE 0 END)                          AS trash,
          SUM(CASE WHEN folder='archive' THEN 1 ELSE 0 END)                        AS archive
        FROM emails`
     )
-    .get(now, now, now);
+    .get({ ':now': now });
   return {
     inbox: row.inbox || 0,
+    primary: row.primary_unread || 0,
     total: row.total || 0,
     scheduled: row.scheduled || 0,
+    snoozed: row.snoozed || 0,
     starred: row.starred || 0,
     trash: row.trash || 0,
     archive: row.archive || 0,
   };
 }
 
+function labelCounts(now) {
+  return db.prepare(`
+    SELECT label, COUNT(*) AS total,
+           SUM(CASE WHEN folder = 'inbox' AND is_read = 0 THEN 1 ELSE 0 END) AS inbox_unread
+    FROM emails
+    WHERE folder != 'trash' AND scheduled_at <= ?
+    GROUP BY label
+    ORDER BY label
+  `).all(now);
+}
+
 function listEmails(view, now = nowISO()) {
   switch (view) {
     case 'scheduled':
+    case 'snoozed':
       return db
         .prepare(
-          `SELECT * FROM emails WHERE scheduled_at > ? AND folder != 'trash'
+          `SELECT * FROM emails WHERE scheduled_at > ? AND folder != 'trash' AND is_snoozed = ?
            ORDER BY scheduled_at ASC`
         )
-        .all(now);
+        .all(now, view === 'snoozed' ? 1 : 0);
     case 'starred':
       return db
         .prepare(
@@ -295,6 +316,8 @@ function listEmails(view, now = nowISO()) {
         .all();
     case 'all':
       return db.prepare(`SELECT * FROM emails ORDER BY scheduled_at DESC`).all();
+    case 'mail':
+      return db.prepare(`SELECT * FROM emails WHERE scheduled_at <= ? AND folder != 'trash' ORDER BY scheduled_at DESC`).all(now);
     case 'search':
       return db.prepare(`SELECT * FROM emails WHERE scheduled_at <= ? ORDER BY scheduled_at DESC`).all(now);
     default:
@@ -599,6 +622,7 @@ const server = http.createServer(async (req, res) => {
         now,
         emails: withAvatars(listEmails(view, now)),
         counts: badgeCounts(now),
+        labelCounts: labelCounts(now),
         profile: readProfile(),
       });
     }
@@ -873,8 +897,8 @@ const server = http.createServer(async (req, res) => {
           values.push(clean(b.label, 60).trim() || 'Boîte de réception');
         }
         if (b.scheduled_at) {
-          sets.push('scheduled_at = ?');
-          values.push(normaliseDate(b.scheduled_at));
+          sets.push('scheduled_at = ?', 'is_snoozed = ?');
+          values.push(normaliseDate(b.scheduled_at), b.is_snoozed === true ? 1 : 0);
         }
         if (!sets.length) return json(res, 400, { error: 'rien à mettre à jour' });
         values.push(id);
