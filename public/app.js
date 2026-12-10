@@ -241,7 +241,8 @@ const CATEGORIES = {
   Promotions: {
     pill: '#81ca95',
     color: '#1e8e3e',
-    icon: 'M17.63 5.84A2 2 0 0 0 16 5H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h11c.67 0 1.27-.33 1.63-.84L22 12l-4.37-6.16ZM16 17H5V7h11l3.55 5L16 17Z',
+    stroke: true,
+    svg: '<path d="M21.41 11.58l-9-9A2 2 0 0 0 11 2H4a2 2 0 0 0-2 2v7c0 .55.22 1.05.59 1.42l9 9c.36.36.86.58 1.41.58s1.05-.22 1.41-.59l7-7c.37-.36.59-.86.59-1.41s-.23-1.06-.59-1.42Z"/><circle cx="7.2" cy="6.4" r="2.1" fill="currentColor" stroke="none"/>',
   },
   'Réseaux sociaux': {
     pill: '#a8c7fa',
@@ -267,7 +268,7 @@ function bundleHTML(label, items) {
   const badge = unread ? `${unread} nouveau${unread > 1 ? 'x' : ''}` : `${items.length} message${items.length > 1 ? 's' : ''}`;
   return `
     <button class="bundle" data-bundle="${escapeHTML(label)}">
-      <svg class="bundle__icon" viewBox="0 0 24 24" style="stroke:${cat ? cat.color : '#5f6368'}"><path d="${cat ? cat.icon : CATEGORIES.Promotions.icon}"/></svg>
+      <svg class="bundle__icon ${cat && cat.stroke ? 'is-stroke' : ''}" viewBox="0 0 24 24" style="color:${cat ? cat.color : '#5f6368'}">${cat && cat.svg ? cat.svg : `<path d="${cat ? cat.icon : ''}"/>`}</svg>
       <span class="bundle__body">
         <span class="bundle__title">${escapeHTML(label)}</span>
         <span class="bundle__preview">${escapeHTML(last.sender_name)} - ${escapeHTML(last.subject)}</span>

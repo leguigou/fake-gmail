@@ -868,9 +868,15 @@ button { cursor: pointer; }
 .bundle:active { background: #f1f1f4; }
 .bundle__icon {
   width: 24px; height: 24px;
+  fill: currentColor;
+  stroke: none;
+}
+.bundle__icon.is-stroke {
   fill: none;
-  stroke-width: 1.8;
+  stroke: currentColor;
+  stroke-width: 2.2;
   stroke-linejoin: round;
+  stroke-linecap: round;
 }
 .bundle__body { min-width: 0; }
 .bundle__title {
