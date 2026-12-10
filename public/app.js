@@ -165,7 +165,7 @@ async function api(url, options = {}) {
 
 /* ---------------------------------------------------------------- rendu */
 
-const STAR_OUTLINE = `<svg viewBox="0 0 24 24"><path d="M22 9.24l-7.19-.62L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21 12 17.27 18.18 21l-1.63-7.03L22 9.24ZM12 15.4l-3.76 2.27 1-4.28-3.32-2.88 4.38-.38L12 6.1l1.71 4.04 4.38.38-3.32 2.88 1 4.28L12 15.4Z"/></svg>`;
+const STAR_OUTLINE = `<svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-star"/></svg>`;
 const STAR_FILLED = `<svg viewBox="0 0 24 24"><path d="M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21 12 17.27Z"/></svg>`;
 
 const CHEV = `<svg class="chev" viewBox="0 0 24 24"><path d="M2 3.5H16L22 12L16 20.5H2L8 12Z"/></svg>`;
@@ -215,7 +215,7 @@ function rowHTML(email) {
           <span class="row__date">${shortDate(dateIso, state.view === 'scheduled')}</span>
           ${
             state.view === 'scheduled'
-              ? '<svg class="row__clock" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16Zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67V7Z"/></svg>'
+              ? '<svg class="row__clock" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-clock"/></svg>'
               : `<span class="row__dot ${unread ? '' : 'row__dot--off'}"></span>`
           }
         </div>
@@ -248,17 +248,17 @@ const CATEGORIES = {
   'Réseaux sociaux': {
     pill: '#a8c7fa',
     color: '#1a73e8',
-    icon: 'M16 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-8 0a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm0 2c-2.67 0-8 1.34-8 4v3h16v-3c0-2.66-5.33-4-8-4Zm8 0c-.31 0-.65.02-1.01.06 1.32.96 2.01 2.2 2.01 3.94v3h7v-3c0-2.66-5.33-4-8-4Z',
+    svg: '<use href="#icon-contacts"/>',
   },
   Notifications: {
     pill: '#fdd663',
     color: '#e37400',
-    icon: 'M18 16.08c-.76-.77-1.54-1.77-1.54-4.08V9a4.5 4.5 0 0 0-3.5-4.4V4a1 1 0 1 0-2 0v.6A4.5 4.5 0 0 0 7.5 9v3c0 2.31-.77 3.31-1.53 4.08-.68.68-.24 1.92.79 1.92h11.48c1.03 0 1.47-1.24.79-1.92ZM12 22a2 2 0 0 0 2-2h-4a2 2 0 0 0 2 2Z',
+    svg: '<use href="#icon-info"/>',
   },
   Achats: {
     pill: '#d7bde9',
     color: '#8430ce',
-    icon: 'M19 6h-3a4 4 0 0 0-8 0H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V7a1 1 0 0 0-1-1Zm-7-2a2 2 0 0 1 2 2h-4a2 2 0 0 1 2-2Zm5 15H7V8h2v2h2V8h6v2h2V8h4v11Z',
+    svg: '<use href="#icon-shopping"/>',
   },
 };
 
@@ -269,12 +269,12 @@ function bundleHTML(label, items) {
   const badge = unread ? `${unread} nouveau${unread > 1 ? 'x' : ''}` : `${items.length} message${items.length > 1 ? 's' : ''}`;
   return `
     <button class="bundle" data-bundle="${escapeHTML(label)}">
-      <svg class="bundle__icon ${cat && cat.stroke ? 'is-stroke' : ''}" viewBox="0 0 24 24" style="color:${cat ? cat.color : '#5f6368'}">${cat && cat.svg ? cat.svg : `<path d="${cat ? cat.icon : ''}"/>`}</svg>
+      <svg class="bundle__icon${cat.stroke ? ' is-stroke' : ''}" viewBox="0 0 24 24" aria-hidden="true" style="color:${cat.color}">${cat.svg}</svg>
       <span class="bundle__body">
         <span class="bundle__title">${escapeHTML(label)}</span>
         <span class="bundle__preview">${escapeHTML(last.sender_name)} - ${escapeHTML(last.subject)}</span>
       </span>
-      <span class="bundle__pill" style="background:${cat ? cat.pill || '#81ca95' : '#81ca95'}">${badge}</span>
+      <span class="bundle__pill" style="background:${cat.pill}">${badge}</span>
     </button>`;
 }
 
