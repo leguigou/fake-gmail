@@ -6,6 +6,18 @@ const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const crypto = require('node:crypto');
 
+try {
+  process.loadEnvFile(path.join(__dirname, '.env'));
+} catch (err) {
+  if (err.code !== 'ENOENT') throw err;
+}
+
+const ACCESS_PIN = process.env.ACCESS_PIN || '';
+if (!/^\d{4,8}$/.test(ACCESS_PIN)) {
+  console.error('Configurez ACCESS_PIN dans .env ou dans l’environnement avec 4 à 8 chiffres.');
+  process.exit(1);
+}
+
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
@@ -73,6 +85,19 @@ if (!db.prepare('PRAGMA table_info(emails)').all().some((column) => column.name 
   }
 }
 db.exec('CREATE INDEX IF NOT EXISTS idx_emails_thread ON emails (thread_id)');
+
+const ACCESS_COOKIE = 'cinemail_session';
+const ACCESS_SECONDS = 10 * 24 * 60 * 60;
+const PIN_ATTEMPTS = 5;
+const PIN_WINDOW_MS = 15 * 60_000;
+const pinFailures = new Map();
+const pinDigest = crypto.createHash('sha256').update(ACCESS_PIN).digest();
+db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('access.secret', ?)")
+  .run(crypto.randomBytes(32).toString('hex'));
+const accessSecret = Buffer.from(
+  db.prepare("SELECT value FROM settings WHERE key = 'access.secret'").get().value, 'hex'
+);
+if (accessSecret.length !== 32) throw new Error('Clé de session invalide.');
 
 function linkLegacyReplies() {
   const rows = db.prepare('SELECT id, subject, sender_email, recipient FROM emails ORDER BY scheduled_at, id').all();
@@ -273,6 +298,59 @@ const readBody = (req, limit = 1_000_000) =>
   });
 
 const nowISO = () => new Date().toISOString();
+
+/* ---------------------------------------------------------------- access */
+
+function signSession(value) {
+  return crypto.createHmac('sha256', accessSecret).update(pinDigest).update(value).digest('base64url');
+}
+
+function sessionExpiry(req) {
+  const cookie = (req.headers.cookie || '').split(';').map((part) => part.trim())
+    .find((part) => part.startsWith(`${ACCESS_COOKIE}=`));
+  const match = cookie?.slice(ACCESS_COOKIE.length + 1).match(/^(\d{1,15})\.([\w-]{24})\.([\w-]{43})$/);
+  if (!match) return 0;
+  const expiry = Number(match[1]);
+  if (expiry <= Date.now()) return 0;
+  const expected = signSession(`${match[1]}.${match[2]}`);
+  return crypto.timingSafeEqual(Buffer.from(match[3]), Buffer.from(expected)) ? expiry : 0;
+}
+
+function login(req, res, body) {
+  const peer = req.socket.remoteAddress || '';
+  const now = Date.now();
+  const previous = pinFailures.get(peer);
+  const failures = previous?.until > now ? previous : { count: 0, until: now + PIN_WINDOW_MS };
+  if (failures.count >= PIN_ATTEMPTS) {
+    res.setHeader('retry-after', String(Math.ceil((failures.until - now) / 1000)));
+    return json(res, 429, { error: 'Trop de tentatives. Réessaie dans quelques minutes.' });
+  }
+  const code = typeof body?.pin === 'string' ? body.pin : '';
+  const provided = crypto.createHash('sha256').update(code).digest();
+  if (!crypto.timingSafeEqual(provided, pinDigest)) {
+    failures.count++;
+    pinFailures.set(peer, failures);
+    return json(res, 401, { error: 'Code PIN incorrect.' });
+  }
+  pinFailures.delete(peer);
+  const expires = now + ACCESS_SECONDS * 1000;
+  const session = `${expires}.${crypto.randomBytes(18).toString('base64url')}`;
+  const secure = process.env.NODE_ENV === 'production' || req.socket.encrypted
+    || req.headers['x-forwarded-proto'] === 'https';
+  res.setHeader('set-cookie', [
+    `${ACCESS_COOKIE}=${session}.${signSession(session)}`,
+    'Path=/', `Max-Age=${ACCESS_SECONDS}`, 'HttpOnly', 'SameSite=Lax',
+    ...(secure ? ['Secure'] : []),
+  ].join('; '));
+  return json(res, 200, { ok: true });
+}
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [peer, attempts] of pinFailures) {
+    if (attempts.until <= now) pinFailures.delete(peer);
+  }
+}, PIN_WINDOW_MS).unref();
 
 const clean = (v, max = 500) => String(v ?? '').slice(0, max);
 
@@ -667,11 +745,17 @@ const MIME = {
   '.json': 'application/json; charset=utf-8',
   '.webmanifest': 'application/manifest+json; charset=utf-8',
 };
+const PUBLIC_ASSETS = new Set([
+  '/access.css', '/access.js', '/style.css', '/app.js', '/sw.js', '/manifest.webmanifest',
+  '/icons/favicon.svg', '/icons/apple-touch-icon.png', '/icons/icon-192.png',
+  '/icons/icon-512.png', '/icons/icon-maskable-512.png',
+]);
 
 function serveStatic(req, res, urlPath) {
   const rel = urlPath === '/' ? '/index.html' : urlPath;
-  const filePath = path.join(PUBLIC_DIR, path.normalize(rel).replace(/^(\.\.[/\\])+/, ''));
-  if (!filePath.startsWith(PUBLIC_DIR)) {
+  const filePath = path.resolve(PUBLIC_DIR, `.${rel}`);
+  const relative = path.relative(PUBLIC_DIR, filePath);
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
     res.writeHead(403).end('forbidden');
     return;
   }
@@ -682,25 +766,54 @@ function serveStatic(req, res, urlPath) {
     }
     res.writeHead(200, {
       'content-type': MIME[path.extname(filePath)] || 'application/octet-stream',
-      'cache-control': 'no-cache',
+      'cache-control': PUBLIC_ASSETS.has(urlPath) ? 'no-cache' : 'no-store',
     });
-    res.end(buf);
+    res.end(req.method === 'HEAD' ? undefined : buf);
   });
 }
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-  const p = url.pathname;
-
   try {
+    const url = new URL(req.url, 'http://localhost');
+    const p = url.pathname;
+    const fetchSite = req.headers['sec-fetch-site'];
+    if (p.startsWith('/api/') && (fetchSite === 'cross-site' || fetchSite === 'same-site')) {
+      return json(res, 403, { error: 'Origine de la requête non autorisée.' });
+    }
+
+    const expiry = sessionExpiry(req);
+    const isPageRequest = req.method === 'GET' || req.method === 'HEAD';
+    const redirect = (location) => res.writeHead(303, { location, 'cache-control': 'no-store' }).end();
+    if (p === '/api/access') {
+      if (req.method === 'GET') return json(res, 200, { digits: ACCESS_PIN.length, authenticated: Boolean(expiry) });
+      if (req.method === 'POST') {
+        if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
+          return json(res, 415, { error: 'La requête doit être au format JSON.' });
+        }
+        return login(req, res, await readBody(req, 256));
+      }
+      return json(res, 405, { error: 'Méthode non autorisée.' });
+    }
+    if ((p === '/acces' || p === '/access.html') && isPageRequest) {
+      return expiry ? redirect('/') : serveStatic(req, res, '/access.html');
+    }
+    if (!expiry && !(isPageRequest && PUBLIC_ASSETS.has(p))) {
+      if (p.startsWith('/api/') || p.startsWith('/media/') || !isPageRequest) {
+        return json(res, 401, { error: 'Code PIN requis.' });
+      }
+      return redirect('/acces');
+    }
+
     if (p === '/api/deliveries' && req.method === 'GET') {
       res.writeHead(200, {
         'content-type': 'text/event-stream; charset=utf-8',
-        'cache-control': 'no-cache, no-transform',
+        'cache-control': 'no-store, no-transform',
         'x-accel-buffering': 'no',
       });
       deliveryClients.add(res);
+      const sessionTimer = setTimeout(() => res.end(), Math.max(0, expiry - Date.now()));
       res.on('close', () => {
+        clearTimeout(sessionTimer);
         deliveryClients.delete(res);
         if (!deliveryClients.size) scheduleDelivery();
       });
@@ -764,7 +877,7 @@ const server = http.createServer(async (req, res) => {
       if (!fs.existsSync(file)) return json(res, 404, { error: 'introuvable' });
       res.writeHead(200, {
         'content-type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
-        'cache-control': 'public, max-age=31536000, immutable',
+        'cache-control': 'no-store',
       });
       return res.end(fs.readFileSync(file));
     }

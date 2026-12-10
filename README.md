@@ -16,6 +16,10 @@ de réception : ils restent dans **Planifiés** jusqu'à l'heure prévue.
 
 ## Lancer en local
 
+Copie `.env.example` dans `.env` et renseigne `ACCESS_PIN` avec un code de 4 à 8 chiffres.
+Ouvre l’application et saisis ce code. La session dure 10 jours à compter de la connexion.
+Redémarre le serveur après un changement de code pour l’appliquer et invalider les sessions précédentes.
+
 ```bash
 PORT=3000 DATA_DIR=./data node server.js
 # http://localhost:3000
@@ -49,6 +53,9 @@ Table `emails` :
 | `DELETE` | `/api/emails/:id` | corbeille (`?hard=1` pour supprimer) |
 
 ## Déploiement
+
+Renseigne `ACCESS_PIN` dans les variables du projet Dokploy ou dans le fichier `.env` à côté de `docker-compose.yml`.
+Le cookie de production utilise HTTPS.
 
 ```bash
 docker compose up -d --build
