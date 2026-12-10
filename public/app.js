@@ -237,6 +237,45 @@ const EMPTY = {
   archive: ['Aucun message archivé', 'Les messages archivés sortent de la boîte de réception.'],
 };
 
+const CATEGORIES = {
+  Promotions: {
+    pill: '#81ca95',
+    color: '#1e8e3e',
+    icon: 'M17.63 5.84A2 2 0 0 0 16 5H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h11c.67 0 1.27-.33 1.63-.84L22 12l-4.37-6.16ZM16 17H5V7h11l3.55 5L16 17Z',
+  },
+  'Réseaux sociaux': {
+    pill: '#a8c7fa',
+    color: '#1a73e8',
+    icon: 'M16 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-8 0a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm0 2c-2.67 0-8 1.34-8 4v3h16v-3c0-2.66-5.33-4-8-4Zm8 0c-.31 0-.65.02-1.01.06 1.32.96 2.01 2.2 2.01 3.94v3h7v-3c0-2.66-5.33-4-8-4Z',
+  },
+  Notifications: {
+    pill: '#fdd663',
+    color: '#e37400',
+    icon: 'M18 16.08c-.76-.77-1.54-1.77-1.54-4.08V9a4.5 4.5 0 0 0-3.5-4.4V4a1 1 0 1 0-2 0v.6A4.5 4.5 0 0 0 7.5 9v3c0 2.31-.77 3.31-1.53 4.08-.68.68-.24 1.92.79 1.92h11.48c1.03 0 1.47-1.24.79-1.92ZM12 22a2 2 0 0 0 2-2h-4a2 2 0 0 0 2 2Z',
+  },
+  Achats: {
+    pill: '#d7bde9',
+    color: '#8430ce',
+    icon: 'M19 6h-3a4 4 0 0 0-8 0H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V7a1 1 0 0 0-1-1Zm-7-2a2 2 0 0 1 2 2h-4a2 2 0 0 1 2-2Zm5 15H7V8h2v2h2V8h6v2h2V8h4v11Z',
+  },
+};
+
+function bundleHTML(label, items) {
+  const cat = CATEGORIES[label];
+  const unread = items.filter((m) => !m.is_read).length;
+  const last = items[0];
+  const badge = unread ? `${unread} nouveau${unread > 1 ? 'x' : ''}` : `${items.length} message${items.length > 1 ? 's' : ''}`;
+  return `
+    <button class="bundle" data-bundle="${escapeHTML(label)}">
+      <svg class="bundle__icon" viewBox="0 0 24 24" style="stroke:${cat ? cat.color : '#5f6368'}"><path d="${cat ? cat.icon : CATEGORIES.Promotions.icon}"/></svg>
+      <span class="bundle__body">
+        <span class="bundle__title">${escapeHTML(label)}</span>
+        <span class="bundle__preview">${escapeHTML(last.sender_name)} - ${escapeHTML(last.subject)}</span>
+      </span>
+      <span class="bundle__pill" style="background:${cat ? cat.pill || '#81ca95' : '#81ca95'}">${badge}</span>
+    </button>`;
+}
+
 const VIEW_TITLES = {
   inbox: 'Principale',
   scheduled: 'Planifiés',
@@ -257,14 +296,29 @@ function render() {
       )
     : state.emails;
 
-  if (!emails.length) {
+  let bundles = '';
+  if (state.view === 'inbox' && !q && !state.title) {
+    const groups = new Map();
+    for (const m of state.emails) {
+      if (!m.label || m.label === 'Boîte de réception') continue;
+      if (!groups.has(m.label)) groups.set(m.label, []);
+      groups.get(m.label).push(m);
+    }
+    bundles = [...groups.entries()]
+      .filter(([label]) => CATEGORIES[label])
+      .map(([label, items]) => bundleHTML(label, items))
+      .join('');
+  }
+
+  if (!emails.length && !bundles) {
     const [title, sub] = q
       ? ['Aucun résultat', `Rien ne correspond à « ${escapeHTML(state.query)} ».`]
       : EMPTY[state.view] || EMPTY.inbox;
     listEl.innerHTML = `<div class="empty"><strong>${title}</strong>${sub}</div>`;
   } else {
-    listEl.innerHTML = emails.map(rowHTML).join('');
+    listEl.innerHTML = bundles + emails.map(rowHTML).join('');
   }
+  if (!emails.length && bundles) listEl.innerHTML = bundles;
 
   const badge = $('#navBadge');
   if (state.counts.inbox > 0) {
@@ -819,6 +873,20 @@ listEl.addEventListener('contextmenu', (e) => {
 });
 
 listEl.addEventListener('click', async (e) => {
+  const bundle = e.target.closest('[data-bundle]');
+  if (bundle && !selMode) {
+    const label = bundle.dataset.bundle;
+    state.query = '';
+    $('#search').value = '';
+    const data = await api('/api/state?view=all');
+    state.view = 'inbox';
+    state.title = label;
+    state.counts = data.counts;
+    state.emails = data.emails.filter((m) => m.label === label && m.folder !== 'trash');
+    render();
+    listEl.scrollTop = 0;
+    return;
+  }
   const row = e.target.closest('.row');
   if (!row) return;
   if (row.dataset.id === lastLongPress.id && Date.now() - lastLongPress.at < 800) return;
