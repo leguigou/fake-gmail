@@ -1404,10 +1404,15 @@ function cancelPress() {
 
 /* --------------------------------------------------------------- events */
 
+const drawer = $('#drawer');
+let drawerSwipe = null;
+
 function setDrawer(open) {
-  const drawer = $('#drawer');
   const menu = $('#btnMenu');
   const restoreFocus = drawer.contains(document.activeElement);
+  drawerSwipe = null;
+  drawer.classList.remove('is-dragging');
+  drawer.style.removeProperty('--drawer-offset');
   app.classList.toggle('is-drawer-open', open);
   menu.setAttribute('aria-expanded', String(open));
   drawer.inert = !open;
@@ -1421,13 +1426,50 @@ $('#scrim').addEventListener('click', () => {
   closeCompose();
 });
 
+drawer.addEventListener('pointerdown', (event) => {
+  if (event.pointerType !== 'touch' || !event.isPrimary || drawer.inert) return;
+  drawerSwipe = { id: event.pointerId, x: event.clientX, y: event.clientY, distance: 0, dragging: false };
+});
+
+drawer.addEventListener('pointermove', (event) => {
+  if (drawerSwipe?.id !== event.pointerId) return;
+  const left = drawerSwipe.x - event.clientX;
+  const vertical = Math.abs(drawerSwipe.y - event.clientY);
+  if (!drawerSwipe.dragging) {
+    if (Math.max(Math.abs(left), vertical) < 10) return;
+    if (left <= vertical) {
+      drawerSwipe = null;
+      return;
+    }
+    drawer.setPointerCapture(event.pointerId);
+    drawer.classList.add('is-dragging');
+    drawerSwipe.dragging = true;
+  }
+  drawerSwipe.distance = Math.max(0, left);
+  drawer.style.setProperty('--drawer-offset', `-${drawerSwipe.distance}px`);
+});
+
+function finishDrawerSwipe(event) {
+  if (drawerSwipe?.id !== event.pointerId) return;
+  const close = event.type === 'pointerup' && drawerSwipe.distance >= 64;
+  drawerSwipe = null;
+  if (close) setDrawer(false);
+  else {
+    drawer.classList.remove('is-dragging');
+    drawer.style.removeProperty('--drawer-offset');
+  }
+}
+
+drawer.addEventListener('pointerup', finishDrawerSwipe);
+drawer.addEventListener('pointercancel', finishDrawerSwipe);
+
 $('#tabs').addEventListener('click', () => {
   if (state.view !== 'inbox' || state.title || $('#search').value) {
     navigate('inbox').catch((err) => toast(err.message));
   }
 });
 
-$('#drawer').addEventListener('click', (e) => {
+drawer.addEventListener('click', (e) => {
   const item = e.target.closest('[data-drawer]');
   if (!item) return;
   setDrawer(false);
