@@ -111,6 +111,39 @@
       <path d="M5 19v-1.2c0-2 3.1-3.8 7-3.8s7 1.8 7 3.8V19Z"/>
     </g>
   </symbol>
+  <symbol id="icon-paperclip" viewBox="0 0 24 24">
+    <path d="M17 7H8a5 5 0 0 0 0 10h10a3 3 0 0 0 0-6H8a1 1 0 0 0 0 2h9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="icon-file" viewBox="0 0 24 24">
+    <path d="M6 3.5h8l4 4V20a.5.5 0 0 1-.5.5h-11A.5.5 0 0 1 6 20Zm8 0V8h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+  </symbol>
+  <symbol id="icon-send" viewBox="0 0 24 24">
+    <path d="M3.5 5.5 21 12 3.5 18.5Zm0 6.5H13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+  </symbol>
+  <symbol id="icon-file-slides" viewBox="0 0 24 24">
+    <rect x="3.5" y="5" width="17" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/>
+    <path d="M7 8.5h10v7H7Z" fill="currentColor"/>
+  </symbol>
+  <symbol id="icon-file-sheet" viewBox="0 0 24 24">
+    <rect x="4" y="4" width="16" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/>
+    <path d="M4.5 9.5h15m-15 5h15M10 5v14" fill="none" stroke="currentColor" stroke-width="1.6"/>
+  </symbol>
+  <symbol id="icon-file-image" viewBox="0 0 24 24">
+    <rect x="4" y="4.5" width="16" height="15" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/>
+    <path d="m6 15 3-3 2.5 2.5L15 10l3 5.5v2H6Z" fill="currentColor"/>
+    <circle cx="9" cy="8.5" r="1.3" fill="currentColor"/>
+  </symbol>
+  <symbol id="icon-file-video" viewBox="0 0 24 24">
+    <rect x="4" y="5" width="16" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/>
+    <path d="m10 8.5 5 3.5-5 3.5Z" fill="currentColor"/>
+  </symbol>
+  <symbol id="icon-expand" viewBox="0 0 24 24">
+    <path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
+  <symbol id="icon-compose-template" viewBox="0 0 24 24">
+    <path d="m5 21 3.5-.6L20 9l-3-3L5.6 17.5 5 21Zm9.5-12.5 3 3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M5 2c.4 2.2 1.8 3.6 4 4-2.2.4-3.6 1.8-4 4-.4-2.2-1.8-3.6-4-4 2.2-.4 3.6-1.8 4-4Z" fill="currentColor"/>
+  </symbol>
 </svg>
 <div class="app" id="app">
 
@@ -143,24 +176,25 @@
     <button class="search-chip" type="button" data-search-filter="from" aria-haspopup="dialog"><span>De</span></button>
     <button class="search-chip" type="button" data-search-filter="to" aria-haspopup="dialog"><span>À</span></button>
     <button class="search-chip" type="button" data-search-filter="attachment" aria-haspopup="dialog"><span>Pièce jointe</span></button>
+    <button class="search-chip" type="button" data-search-filter="date" aria-haspopup="dialog"><span>Date</span></button>
+    <button class="search-chip search-chip--toggle" type="button" data-search-filter="unread" aria-pressed="false"><span>Non lu</span></button>
+    <button class="search-chip search-chip--toggle" type="button" data-search-filter="calendar" aria-pressed="false"><span>Exclure notifications d’agenda</span></button>
   </div>
-  <dialog class="read-action" id="searchFilterDialog" aria-labelledby="searchFilterTitle">
-    <form id="searchFilterForm">
+  <dialog class="search-picker" id="searchFilterDialog" aria-labelledby="searchFilterTitle">
+    <header class="search-picker__head">
       <h2 id="searchFilterTitle"></h2>
-      <div class="read-action__field" id="searchFilterOptions">
-        <label for="searchFilterSelect">Choisir un filtre</label>
-        <select id="searchFilterSelect"></select>
-      </div>
-      <div class="read-action__field" id="searchFilterPerson" hidden>
-        <label for="searchFilterInput">Nom ou adresse</label>
-        <input id="searchFilterInput" type="text" list="searchFilterAddresses" autocomplete="off">
-        <datalist id="searchFilterAddresses"></datalist>
-      </div>
-      <div class="read-action__buttons">
-        <button type="button" id="searchFilterCancel">Annuler</button>
-        <button type="button" id="searchFilterRemove">Retirer le filtre</button>
-        <button type="submit">Appliquer</button>
-      </div>
+      <button class="iconbtn" id="searchFilterCancel" type="button" aria-label="Fermer le filtre" autofocus>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      </button>
+    </header>
+    <form class="search-picker__lookup" id="searchFilterForm" hidden>
+      <input id="searchFilterInput" type="search" autocomplete="off" enterkeyhint="search">
+    </form>
+    <div class="search-picker__items" id="searchFilterItems"></div>
+    <form class="search-picker__dates" id="searchFilterDates" hidden>
+      <label>Du <input type="date" id="searchDateFrom" required></label>
+      <label>Au <input type="date" id="searchDateTo" required></label>
+      <button class="btn" type="submit">Appliquer</button>
     </form>
   </dialog>
 
@@ -485,79 +519,102 @@
   </section>
 
   <!-- ==================== compose ==================== -->
-  <section class="sheet" id="compose" aria-label="Nouveau message">
-    <div class="sheet__top">
-      <button class="iconbtn" id="btnCloseCompose" aria-label="Fermer">
-        <svg viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12 19 6.41Z"/></svg>
+  <section class="sheet compose" id="compose" aria-label="Nouveau message">
+    <div class="compose__toolbar" role="group" aria-label="Actions de rédaction">
+      <button class="iconbtn" id="btnCloseCompose" type="button" aria-label="Retour">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2Z"/></svg>
       </button>
-      <div class="sheet__title">Nouveau message</div>
+      <div class="compose__actions">
+        <button class="iconbtn" id="btnComposeTemplate" type="button" aria-label="Modèles de message" aria-controls="composeSettings" aria-expanded="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-compose-template"/></svg>
+        </button>
+        <button class="iconbtn" id="btnAttach" type="button" aria-label="Joindre des fichiers">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-paperclip"/></svg>
+        </button>
+        <button class="iconbtn compose__send" id="btnSend" type="button" aria-label="Envoyer" title="Envoyer">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><use id="composeSendIcon" href="#icon-send"/></svg>
+        </button>
+        <button class="iconbtn" type="button" aria-label="Plus d’options" popovertarget="composeOptions">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-more"/></svg>
+        </button>
+      </div>
+      <div class="read-options compose__options" id="composeOptions" popover role="group" aria-label="Options de rédaction">
+        <div class="read-options__group">
+          <button type="button" data-compose-setting="date">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-scheduled"/></svg> Planifier l’envoi
+          </button>
+          <button type="button" data-compose-setting="label">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-label"/></svg> Choisir un libellé
+          </button>
+        </div>
+        <div class="read-options__group read-options__group--reports">
+          <button id="btnCancelCompose" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-trash"/></svg> Abandonner
+          </button>
+        </div>
+      </div>
     </div>
 
-    <div class="sheet__scroll">
-      <label class="field">
-        <span>De</span>
-        <input id="fSender" type="text" placeholder="Studio Lumière" autocomplete="off" required>
-      </label>
-      <label class="field">
-        <span>À</span>
-        <input id="fRecipient" type="email" placeholder="camille@atelier-lumiere.fr" autocomplete="off" required>
-      </label>
-      <label class="field">
-        <span>Objet</span>
-        <input id="fSubject" type="text" placeholder="Votre accréditation est confirmée" autocomplete="off" required>
-      </label>
-      <label class="field field--stack">
-        <textarea id="fBody" placeholder="Votre message…"></textarea>
-      </label>
+    <div class="sheet__scroll compose__scroll">
+      <button class="compose__address compose__sender" id="btnComposeSender" type="button" aria-controls="composeSenderFields" aria-expanded="false">
+        <span class="compose__label">De</span><span id="composeSenderValue" class="compose__sender-value"></span>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-expand"/></svg>
+      </button>
+      <div class="compose__settings" id="composeSenderFields" hidden>
+        <label class="field"><span>Nom</span><input id="fSender" type="text" autocomplete="off" required></label>
+        <label class="field"><span>Adresse</span><input id="fSenderEmail" type="email" autocomplete="off"></label>
+      </div>
+      <div class="compose__recipients" id="composeRecipients">
+        <div class="compose__address">
+          <label class="compose__label" for="fRecipient">À</label>
+          <input id="fRecipient" type="email" autocomplete="off" enterkeyhint="next">
+          <button class="iconbtn" id="btnComposeRecipients" type="button" aria-controls="composeSuggestions" aria-expanded="false" aria-label="Afficher les suggestions de destinataires">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-expand"/></svg>
+          </button>
+        </div>
+        <section class="compose__suggestions" id="composeSuggestions" aria-labelledby="composeSuggestionsTitle" hidden>
+          <h2 id="composeSuggestionsTitle">Suggestions <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-info"/></svg></h2>
+          <div id="composeContactList"></div>
+        </section>
+      </div>
+      <input class="compose__subject" id="fSubject" type="text" placeholder="Objet" aria-label="Objet" autocomplete="off" required>
+      <textarea class="compose__body" id="fBody" placeholder="Rédigez votre message" aria-label="Rédigez votre message"></textarea>
 
-      <div class="attachments attachments--draft" id="draftAttachments">
-        <input id="fAttachments" type="file" multiple hidden>
-        <button class="attachment-picker" id="btnAttach" type="button" aria-describedby="attachmentLimits">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 13 6.5-6.5a2.1 2.1 0 0 1 3 3l-8 8a3.7 3.7 0 0 1-5.2-5.2l8.4-8.4a5 5 0 0 1 7 7l-8 8"/></svg>
-          Joindre des fichiers
-        </button>
-        <p id="attachmentLimits">10 fichiers maximum, 10 Mo par fichier et 20 Mo au total.</p>
+      <input id="fAttachments" type="file" multiple hidden>
+      <div class="attachments attachments--draft" id="draftAttachments" hidden>
         <ul class="attachment-list" id="draftAttachmentList" aria-label="Fichiers joints" aria-live="polite"></ul>
       </div>
 
-      <label class="field">
-        <span>Modèle</span>
-        <select id="fTemplate">
-          <option value="">— vide —</option>
-        </select>
-      </label>
-      <label class="field">
-        <span>Libellé</span>
-        <select id="fLabel">
-          <option>Boîte de réception</option>
-          <option>Bande annonce</option>
-          <option>Achats</option>
-          <option>Promotions</option>
-          <option>Réseaux sociaux</option>
-          <option>Notifications</option>
-          <option>Famille</option>
-          <option>Avocat</option>
-          <option>Important</option>
-          <option>Déplacement</option>
-          <option>Tournage</option>
-        </select>
-      </label>
-      <label class="field">
-        <span>Envoi</span>
-        <input id="fDate" type="datetime-local" step="60">
-      </label>
-      <div class="hint">Laissez la date vide pour un envoi immédiat. Une date future place le message dans <strong>Planifiés</strong> jusqu'à l'heure prévue.</div>
-    </div>
-
-    <div class="sheet__bar">
-      <button class="btn" id="btnSend">
-        <svg viewBox="0 0 24 24"><path d="M2.01 21 23 12 2.01 3 2 10l15 2-15 2v7Z"/></svg>
-        <span id="sendLabel">Envoyer</span>
-      </button>
-      <div class="spacer"></div>
-      <button class="iconbtn" id="btnCancelCompose" aria-label="Abandonner">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-trash"/></svg>
-      </button>
+      <div class="compose__settings" id="composeSettings" hidden>
+        <label class="field" data-compose-field="template" hidden>
+          <span>Modèle</span>
+          <select id="fTemplate">
+            <option value="">Choisir un modèle</option>
+          </select>
+        </label>
+        <label class="field" data-compose-field="label" hidden>
+          <span>Libellé</span>
+          <select id="fLabel">
+            <option>Boîte de réception</option>
+            <option>Bande annonce</option>
+            <option>Achats</option>
+            <option>Promotions</option>
+            <option>Réseaux sociaux</option>
+            <option>Notifications</option>
+            <option>Famille</option>
+            <option>Avocat</option>
+            <option>Important</option>
+            <option>Déplacement</option>
+            <option>Envoyés</option>
+            <option>Brouillons</option>
+            <option>Tournage</option>
+          </select>
+        </label>
+        <label class="field" data-compose-field="date" hidden>
+          <span>Envoi prévu</span>
+          <input id="fDate" type="datetime-local" step="60">
+        </label>
+      </div>
     </div>
   </section>
 

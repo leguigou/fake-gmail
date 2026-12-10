@@ -200,10 +200,11 @@ function rowHTML(email) {
   const unread = !email.is_read;
   const dateIso = email.scheduled_at;
   const search = state.search;
-  const pending = !search && (state.view === 'scheduled' || state.view === 'snoozed');
+  const pending = search ? Boolean(email.is_pending) : state.view === 'scheduled' || state.view === 'snoozed';
   const query = search?.query || '';
   const preview = `<span class="row__preview">${highlightSearch(previewOf(email), query)}</span>`;
-  const folder = ({ inbox: 'Boîte de réception', archive: 'Archives', trash: 'Corbeille' })[email.folder];
+  const folder = pending ? (email.is_snoozed ? 'En attente' : 'Planifié')
+    : ({ inbox: 'Boîte de réception', archive: 'Archives', trash: 'Corbeille' })[email.folder];
   return `
     <div class="row ${unread ? 'is-unread' : ''} ${sel.has(String(email.id)) ? 'is-selected' : ''}" data-id="${email.id}">
       ${avatarHTML(email.avatar, 'row__avatar')}
@@ -331,18 +332,48 @@ function renderDrawer() {
 
 function emailsForSearch() {
   const { query, filters, emails } = state.search;
-  const { label, from, to, attachment } = filters;
-  return emails.filter((email) =>
-    (!label || (label === 'Boîte de réception' ? email.folder === 'inbox' : email.label === label)) &&
-    (!from || `${email.sender_name} ${email.sender_email}`.toLowerCase().includes(from.toLowerCase())) &&
-    (!to || email.recipient.toLowerCase().includes(to.toLowerCase())) &&
-    (!attachment || Boolean(email.has_attachments) === (attachment === 'with')) &&
-    (!query || [email.sender_name, email.sender_email, email.recipient, email.subject, email.body]
-      .join(' ').toLowerCase().includes(query.toLowerCase()))
-  );
+  const { label, from, to, attachment, date, unread, calendar } = filters;
+  const [start, end] = searchDateBounds(date);
+  const q = query.toLowerCase();
+  return emails.filter((email) => {
+    if (label ? !label.some((key) => matchesSearchLabel(email, key)) : email.is_pending) return false;
+    if (from && !matchesSearchPerson(email.sender_email, email.sender_name, from)) return false;
+    if (to && !matchesSearchPerson(email.recipient, '', to)) return false;
+    if (unread && email.is_read) return false;
+    const time = Date.parse(email.scheduled_at);
+    if (time < start || time >= end) return false;
+    if (attachment || calendar) {
+      const extensions = (email.attachment_names || []).map((name) => /\.([^.]+)$/.exec(name)?.[1].toLowerCase() || '');
+      if (calendar && extensions.some((ext) => ['ics', 'ical', 'ifb', 'vcs'].includes(ext))) return false;
+      if (attachment && !attachment.some((kind) =>
+        kind === 'any' ? email.has_attachments : extensions.some((ext) => ATTACHMENT_FILTERS[kind].extensions.includes(ext))
+      )) return false;
+    }
+    return !q || [email.sender_name, email.sender_email, email.recipient, email.subject, email.body]
+      .join(' ').toLowerCase().includes(q);
+  });
 }
 
-function addressOptions(emails, query = '', role = '') {
+function matchesSearchLabel(email, key) {
+  if (key === 'scheduled' || key === 'snoozed') {
+    return Boolean(email.is_pending) && Boolean(email.is_snoozed) === (key === 'snoozed');
+  }
+  if (email.is_pending) return false;
+  if (key === 'starred') return email.is_starred && email.folder !== 'trash';
+  if (key === 'mail') return email.folder !== 'trash';
+  if (key.startsWith('folder:')) return email.folder === key.slice(7);
+  return email.label === key.slice(6);
+}
+
+function matchesSearchPerson(addresses, name, value) {
+  const query = value.toLowerCase();
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(query)) {
+    return addresses.split(/[;,]/).some((address) => address.trim().toLowerCase() === query);
+  }
+  return foldSearchText(`${name} ${addresses}`).includes(foldSearchText(query));
+}
+
+function addressOptions(emails, query) {
   const matches = new Map();
   const q = query.toLowerCase();
   function add(value, name = '') {
@@ -354,8 +385,9 @@ function addressOptions(emails, query = '', role = '') {
     }
   }
   for (const email of emails) {
-    if (role !== 'to') add(email.sender_email, email.sender_name);
-    if (role !== 'from') add(email.recipient);
+    if (email.is_pending) continue;
+    add(email.sender_email, email.sender_name);
+    add(email.recipient);
   }
   return [...matches.values()];
 }
@@ -434,11 +466,12 @@ let loadedView;
 async function load({ refresh = false } = {}) {
   const { view, title, search } = state;
   const request = ++stateRequest;
-  const viewKey = JSON.stringify([view, title, Boolean(search)]);
+  const upcoming = includesUpcoming(search);
+  const viewKey = JSON.stringify([view, title, Boolean(search), upcoming]);
   const apiView = search || title ? 'search' : view;
   let data;
   try {
-    data = await api(`/api/state?view=${encodeURIComponent(apiView)}`);
+    data = await api(`/api/state?view=${encodeURIComponent(apiView)}${upcoming ? '&upcoming=1' : ''}`);
   } catch (err) {
     if (request === stateRequest) throw err;
     return;
@@ -937,6 +970,8 @@ function renderReadAttachments(email) {
 }
 
 function renderDraftAttachments() {
+  $('#draftAttachments').hidden = !draftAttachments.length;
+  $('#btnAttach').classList.toggle('has-files', Boolean(draftAttachments.length));
   $('#draftAttachmentList').innerHTML = draftAttachments.map((file, index) => `
     <li class="attachment-item">
       ${attachmentText(file)}
@@ -980,39 +1015,149 @@ $('#draftAttachmentList').addEventListener('click', (event) => {
   (buttons[Math.min(index, buttons.length - 1)] || $('#btnAttach')).focus();
 });
 
+const compose = $('#compose');
+const composeOptions = $('#composeOptions');
+const recipientField = $('#fRecipient');
+const composeRecipients = $('#composeRecipients');
+let composeContacts = [];
+
+function draftSenderAddress(name) {
+  const localPart = foldSearchText(name).replace(/[^a-z0-9]+/g, '.').replace(/^\.|\.$/g, '');
+  return localPart ? `${localPart}@cinema.fr` : '';
+}
+
+function updateComposeSender() {
+  $('#composeSenderValue').textContent = $('#fSenderEmail').value.trim() || draftSenderAddress($('#fSender').value);
+}
+
+function showComposeSender(open) {
+  $('#composeSenderFields').hidden = !open;
+  $('#btnComposeSender').setAttribute('aria-expanded', String(open));
+}
+
+function showComposeSetting(field) {
+  const settings = $('#composeSettings');
+  const inputs = { template: $('#fTemplate'), label: $('#fLabel'), date: $('#fDate') };
+  settings.hidden = !field;
+  $('#btnComposeTemplate').setAttribute('aria-expanded', String(field === 'template'));
+  for (const row of settings.querySelectorAll('[data-compose-field]')) row.hidden = row.dataset.composeField !== field;
+  if (field) {
+    settings.scrollIntoView({ block: 'nearest' });
+    inputs[field].focus();
+  }
+}
+
+function renderComposeContacts() {
+  const suggestions = $('#composeSuggestions');
+  const list = $('#composeContactList');
+  const editing = compose.classList.contains('is-open') && composeRecipients.contains(document.activeElement);
+  const query = recipientField.value.trim();
+  const directory = mailContacts(state.emails, composeContacts, 'compose');
+  const unique = new Set([...directory.recent, ...directory.contacts]);
+  const contacts = query
+    ? [...unique].filter((contact) => foldSearchText(`${contact.name} ${contact.email}`).includes(foldSearchText(query))).slice(0, 8)
+    : [...unique].slice(0, 10);
+  suggestions.hidden = !editing || !contacts.length;
+  $('#btnComposeRecipients').setAttribute('aria-expanded', String(!suggestions.hidden));
+  if (suggestions.hidden) return;
+  list.className = query ? 'compose__contact-list--rows' : 'compose__contact-list--cards';
+  list.innerHTML = query ? contacts.map((contact) => contactChoice(contact, 'data-compose-address', query)).join('')
+    : contacts.map((contact) => `<button class="compose__contact-card" type="button" data-compose-address="${escapeHTML(contact.email)}" aria-label="${escapeHTML(contact.name)}">
+      ${avatarHTML(contact.avatar, 'avatar')}
+      <span>${escapeHTML(contact.name)}</span>
+    </button>`).join('');
+}
+
+$('#btnComposeSender').addEventListener('click', () => {
+  const open = $('#composeSenderFields').hidden;
+  showComposeSender(open);
+  if (open) $('#fSender').focus();
+});
+$('#fSender').addEventListener('input', updateComposeSender);
+$('#fSenderEmail').addEventListener('input', updateComposeSender);
+$('#btnComposeTemplate').addEventListener('click', () => showComposeSetting('template'));
+$('#btnComposeRecipients').addEventListener('click', () => recipientField.focus());
+composeOptions.addEventListener('click', (event) => {
+  const option = event.target.closest('[data-compose-setting]');
+  if (!option) return;
+  composeOptions.hidePopover();
+  showComposeSetting(option.dataset.composeSetting);
+});
+recipientField.addEventListener('focus', renderComposeContacts);
+recipientField.addEventListener('input', renderComposeContacts);
+recipientField.addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter' || event.isComposing) return;
+  event.preventDefault();
+  $('#fSubject').focus();
+});
+composeRecipients.addEventListener('focusout', (event) => {
+  if (composeRecipients.contains(event.relatedTarget)) return;
+  $('#composeSuggestions').hidden = true;
+  $('#btnComposeRecipients').setAttribute('aria-expanded', 'false');
+});
+$('#composeContactList').addEventListener('pointerdown', (event) => {
+  if (event.target.closest('[data-compose-address]')) event.preventDefault();
+});
+$('#composeContactList').addEventListener('click', (event) => {
+  const choice = event.target.closest('[data-compose-address]');
+  if (!choice) return;
+  recipientField.value = choice.dataset.composeAddress;
+  $('#fSubject').focus();
+});
+
 function openCompose(prefill = {}) {
-  $('#fSender').value = prefill.sender ?? 'Studio Lumière';
-  $('#fRecipient').value = prefill.recipient ?? state.me;
+  $('#fSender').value = prefill.sender ?? state.profile.name;
+  $('#fSenderEmail').value = prefill.senderEmail ?? (prefill.sender ? draftSenderAddress(prefill.sender) : state.profile.email);
+  recipientField.value = prefill.recipient ?? '';
   $('#fSubject').value = prefill.subject ?? '';
   $('#fBody').value = prefill.body ?? '';
-  $('#fLabel').value = prefill.label ?? 'Boîte de réception';
+  const label = prefill.label ?? 'Boîte de réception';
+  const labels = $('#fLabel');
+  if (![...labels.options].some((option) => option.value === label)) labels.add(new Option(label, label));
+  labels.value = label;
   $('#fTemplate').value = '';
   $('#fDate').value = '';
   draftAttachments = [...(prefill.attachments || [])];
+  showComposeSender(false);
+  showComposeSetting(null);
+  updateComposeSender();
   renderDraftAttachments();
   updateSendLabel();
-  $('#compose').classList.add('is-open');
-  setTimeout(() => (prefill.subject ? $('#fBody') : $('#fSender')).focus(), 260);
+  compose.classList.add('is-open');
+  compose.querySelector('.compose__scroll').scrollTop = 0;
+  (prefill.subject && prefill.recipient ? $('#fBody') : recipientField).focus({ preventScroll: true });
+  api('/api/contacts').then(({ contacts }) => {
+    composeContacts = contacts;
+    if (document.activeElement === recipientField) renderComposeContacts();
+  }).catch(() => {}); // Les adresses des messages restent disponibles.
 }
 
 function closeCompose() {
   if ($('#btnSend').disabled) return;
-  $('#compose').classList.remove('is-open');
+  if (composeOptions.matches(':popover-open')) composeOptions.hidePopover();
+  if (compose.contains(document.activeElement)) document.activeElement.blur();
+  compose.classList.remove('is-open');
+  $('#composeSuggestions').hidden = true;
   draftAttachments = [];
 }
 
 function updateSendLabel() {
-  if ($('#btnSend').disabled) return;
+  const send = $('#btnSend');
+  if (send.disabled) return;
   const value = $('#fDate').value;
   const future = value && new Date(value).getTime() > Date.now();
-  $('#sendLabel').textContent = future ? 'Planifier' : 'Envoyer';
+  send.title = future ? 'Planifier' : 'Envoyer';
+  send.setAttribute('aria-label', send.title);
+  $('#composeSendIcon').setAttribute('href', future ? '#icon-scheduled' : '#icon-send');
 }
 
 async function submitCompose() {
   const send = $('#btnSend');
   if (send.disabled) return;
   const sender = $('#fSender').value.trim();
-  const recipient = $('#fRecipient').value.trim();
+  const senderField = $('#fSenderEmail');
+  const senderEmail = senderField.value.trim() || draftSenderAddress(sender);
+  const recipient = recipientField.value.trim();
   const subject = $('#fSubject').value.trim();
   const body = $('#fBody').value;
   const label = $('#fLabel').value;
@@ -1022,20 +1167,27 @@ async function submitCompose() {
     toast('Il manque l’expéditeur ou l’objet');
     return;
   }
+  if (!senderField.validity.valid) {
+    showComposeSender(true);
+    senderField.reportValidity();
+    return;
+  }
+  if (!recipientField.reportValidity()) return;
 
   let iso = when ? new Date(when) : new Date();
   if (Number.isNaN(iso.getTime()) || iso.getTime() < Date.now() - 60_000) iso = new Date();
 
   send.disabled = true;
+  $('#btnAttach').disabled = true;
   $('#draftAttachments').inert = true;
-  $('#sendLabel').textContent = draftAttachments.length ? 'Enregistrement des fichiers…' : 'Enregistrement…';
+  send.setAttribute('aria-label', 'Enregistrement…');
   try {
     const attachments = await Promise.all(draftAttachments.map(encodeAttachment));
     await api('/api/emails', {
       method: 'POST',
       body: JSON.stringify({
         sender_name: sender,
-        sender_email: `${sender.toLowerCase().replace(/[^a-z0-9]+/gi, '.').replace(/^\.|\.$/g, '')}@cinema.fr`,
+        sender_email: senderEmail,
         recipient,
         subject,
         body,
@@ -1049,6 +1201,7 @@ async function submitCompose() {
     return;
   } finally {
     send.disabled = false;
+    $('#btnAttach').disabled = false;
     $('#draftAttachments').inert = false;
     updateSendLabel();
   }
@@ -1249,7 +1402,6 @@ $('#btnReply').addEventListener('click', () => {
   const m = state.current;
   if (!m) return;
   openCompose({
-    sender: 'Camille Aubert',
     recipient: m.sender_email || state.me,
     subject: /^re\s*:/i.test(m.subject) ? m.subject : `Re: ${m.subject}`,
     label: m.label,
@@ -1260,7 +1412,6 @@ $('#btnForward').addEventListener('click', () => {
   const m = state.current;
   if (!m) return;
   openCompose({
-    sender: 'Camille Aubert',
     recipient: '',
     subject: `Tr: ${m.subject}`,
     body: `\n\n---------- Message transféré ----------\nDe : ${m.sender_name} <${m.sender_email}>\n\n${m.body}`,
@@ -1401,21 +1552,20 @@ $('#fTemplate').addEventListener('change', (e) => {
   const tpl = TEMPLATES.find((t) => t.name === e.target.value);
   if (!tpl) return;
   $('#fSender').value = tpl.sender;
+  $('#fSenderEmail').value = draftSenderAddress(tpl.sender);
+  updateComposeSender();
   $('#fSubject').value = tpl.subject;
   $('#fBody').value = tpl.body;
   $('#fLabel').value = tpl.label;
+  showComposeSetting(null);
+  $('#fBody').focus({ preventScroll: true });
 });
 
-$('#btnCompose').addEventListener('click', () => {
-  const list = $('#fTemplate');
-  if (list.options.length <= 1) {
-    TEMPLATES.forEach((t) => list.add(new Option(t.name, t.name)));
-  }
-});
+TEMPLATES.forEach((template) => $('#fTemplate').add(new Option(template.name, template.name)));
 
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
-  if (readAction.open || readOptions.matches(':popover-open') || $('#searchFilterDialog').open) return;
+  if (readAction.open || readOptions.matches(':popover-open') || composeOptions.matches(':popover-open') || $('#searchFilterDialog').open) return;
   if (selMode) return exitSelection();
   if ($('#contactSheet').classList.contains('is-open')) return closeContactSheet();
   if ($('#contactsPanel').classList.contains('is-open')) return closeContacts();
@@ -1431,16 +1581,94 @@ document.addEventListener('keydown', (e) => {
 const searchInput = $('#search');
 const searchFilters = $('#searchFilters');
 const filterDialog = $('#searchFilterDialog');
+const pickerInput = $('#searchFilterInput');
+const pickerItems = $('#searchFilterItems');
+const pickerDates = $('#searchFilterDates');
 const SEARCH_FILTERS = {
   label: { title: 'Libellés' },
   from: { title: 'De' },
   to: { title: 'À' },
   attachment: { title: 'Pièce jointe' },
+  date: { title: 'Date' },
+  unread: { title: 'Non lu' },
+  calendar: { title: 'Exclure notifications d’agenda' },
 };
+const SYSTEM_SEARCH_LABELS = [
+  ['starred', 'Messages suivis', 'star'],
+  ['snoozed', 'En attente', 'clock'],
+  ['label:Important', 'Important', 'important'],
+  ['label:Envoyés', 'Envoyés', 'send'],
+  ['scheduled', 'Planifié', 'scheduled'],
+  ['label:Brouillons', 'Brouillons', 'file'],
+  ['mail', 'Tous les messages', 'mailboxes'],
+  ['label:Déplacement', 'Déplacement', 'travel'],
+  ['label:Achats', 'Achats', 'shopping'],
+  ['folder:inbox', 'Boîte de réception', 'inbox'],
+  ['folder:archive', 'Archives', 'archive'],
+  ['folder:trash', 'Corbeille', 'trash'],
+];
 const ATTACHMENT_FILTERS = {
-  with: 'Avec pièce jointe',
-  without: 'Sans pièce jointe',
+  any: { title: 'Tous types de pièces jointes', icon: 'paperclip' },
+  document: { title: 'Documents', icon: 'file', extensions: ['doc', 'docx', 'odt', 'rtf', 'txt', 'pages', 'md'] },
+  slides: { title: 'Diapositives', icon: 'file-slides', extensions: ['ppt', 'pptx', 'odp', 'key', 'pps', 'ppsx'] },
+  sheet: { title: 'Feuilles', icon: 'file-sheet', extensions: ['xls', 'xlsx', 'ods', 'csv', 'tsv', 'numbers'] },
+  image: { title: 'Images', icon: 'file-image', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'heic', 'heif', 'bmp', 'tif', 'tiff', 'avif', 'ico'] },
+  pdf: { title: 'PDF', icon: 'file', extensions: ['pdf'] },
+  video: { title: 'Vidéos', icon: 'file-video', extensions: ['mp4', 'mov', 'm4v', 'webm', 'mkv', 'avi', 'mpeg', 'mpg', '3gp', 'ogv', 'wmv'] },
 };
+const DATE_FILTERS = [
+  ['', 'Indifférente'],
+  ['week', "Plus d’une semaine"],
+  ['month', "Plus d’un mois"],
+  ['sixMonths', 'Plus de six mois'],
+  ['year', "Plus d’un an"],
+];
+
+function foldSearchText(value) {
+  return value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+}
+
+function includesUpcoming(search) {
+  return Boolean(search?.filters.label?.some((key) => key === 'scheduled' || key === 'snoozed'));
+}
+
+function searchDateBounds(date) {
+  if (!date) return [-Infinity, Infinity];
+  if (typeof date === 'object') {
+    const end = new Date(`${date.to}T00:00:00`);
+    end.setDate(end.getDate() + 1);
+    return [Date.parse(`${date.from}T00:00:00`), end.getTime()];
+  }
+  const end = new Date();
+  if (date === 'week') {
+    end.setDate(end.getDate() - 7);
+  } else {
+    const day = end.getDate();
+    end.setDate(1);
+    end.setMonth(end.getMonth() - ({ month: 1, sixMonths: 6, year: 12 })[date]);
+    const daysInMonth = new Date(end.getFullYear(), end.getMonth() + 1, 0).getDate();
+    end.setDate(Math.min(day, daysInMonth));
+  }
+  return [-Infinity, end.getTime()];
+}
+
+function searchLabelOptions() {
+  const labels = new Set([...Array.from($('#fLabel').options, (option) => option.value), ...state.labelCounts.map((entry) => entry.label)]);
+  for (const [, title] of SYSTEM_SEARCH_LABELS) labels.delete(title);
+  const known = SYSTEM_SEARCH_LABELS.filter(([id]) => !id.startsWith('folder:'));
+  const folders = SYSTEM_SEARCH_LABELS.filter(([id]) => id.startsWith('folder:'));
+  const custom = [...labels].sort((a, b) => a.localeCompare(b, 'fr')).map((label) => [`label:${label}`, label, 'label']);
+  return [...known, ...custom, ...folders];
+}
+
+function searchFilterDetail(key, value) {
+  const title = SEARCH_FILTERS[key].title;
+  if (!value || key === 'unread' || key === 'calendar') return title;
+  if (key === 'date') return typeof value === 'string' ? DATE_FILTERS.find(([id]) => id === value)[1] : 'Plage personnalisée';
+  if (key === 'from' || key === 'to') return `${title} · ${value}`;
+  if (value.length > 1) return `${title} · ${value.length}`;
+  return (key === 'attachment' ? ATTACHMENT_FILTERS[value[0]]?.title : searchLabelOptions().find(([id]) => id === value[0])?.[1]) || title;
+}
 
 function updateSearchControls() {
   const search = state.search;
@@ -1453,10 +1681,9 @@ function updateSearchControls() {
   for (const button of searchFilters.querySelectorAll('[data-search-filter]')) {
     const key = button.dataset.searchFilter;
     const value = search.filters[key];
-    const title = SEARCH_FILTERS[key].title;
-    const detail = key === 'attachment' ? ATTACHMENT_FILTERS[value] : value;
-    button.querySelector('span').textContent = detail ? (key === 'from' || key === 'to' ? `${title} · ${detail}` : detail) : title;
+    button.querySelector('span').textContent = searchFilterDetail(key, value);
     button.classList.toggle('is-active', Boolean(value));
+    if (button.hasAttribute('aria-pressed')) button.setAttribute('aria-pressed', String(Boolean(value)));
   }
 }
 
@@ -1520,50 +1747,194 @@ $('#btnSearchClear').addEventListener('click', () => {
   searchInput.focus();
 });
 
-searchFilters.addEventListener('click', (event) => {
-  const chip = event.target.closest('[data-search-filter]');
-  if (!chip || !state.search) return;
-  const key = chip.dataset.searchFilter;
-  const { emails, filters } = state.search;
-  const person = key === 'from' || key === 'to';
-  const value = filters[key] || '';
-  const selection = $('#searchFilterSelect');
-  const input = $('#searchFilterInput');
-  filterDialog.dataset.filter = key;
-  $('#searchFilterTitle').textContent = SEARCH_FILTERS[key].title;
-  $('#searchFilterOptions').hidden = person;
-  $('#searchFilterPerson').hidden = !person;
-  $('#searchFilterRemove').hidden = !value;
-  if (person) {
-    input.value = value;
-    $('#searchFilterAddresses').replaceChildren(...addressOptions(emails, '', key).map((address) => new Option(address, address)));
-  } else {
-    const labels = new Set([...Array.from($('#fLabel').options, (option) => option.value), ...state.labelCounts.map((entry) => entry.label)]);
-    const options = key === 'label'
-      ? [['', 'Tous les libellés'], ...Array.from(labels, (label) => [label, label])]
-      : [['', 'Avec ou sans pièce jointe'], ...Object.entries(ATTACHMENT_FILTERS)];
-    selection.replaceChildren(...options.map(([id, name]) => new Option(name, id)));
-    selection.value = value;
-  }
-  filterDialog.showModal();
-  (person ? input : selection).focus();
-});
-
-function applySearchFilter(value) {
-  state.search.filters[filterDialog.dataset.filter] = value;
-  filterDialog.close();
+function setSearchFilter(key, value, close = false) {
+  const search = state.search;
+  const hadUpcoming = includesUpcoming(search);
+  if (Array.isArray(value) ? value.length : value) search.filters[key] = value;
+  else delete search.filters[key];
+  if (close) filterDialog.close();
   updateSearchControls();
+  if (hadUpcoming !== includesUpcoming(search)) {
+    search.ready = false;
+    search.failed = false;
+    load().catch(() => {
+      if (state.search !== search) return;
+      search.failed = true;
+      renderSearch();
+    });
+  }
   renderSearch();
   listEl.scrollTop = 0;
 }
 
+function pickerCheckbox(value, label, icon, selected, attachment) {
+  return `<label class="search-picker__row"${attachment ? ` data-file-kind="${value}"` : ''}>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-${icon}"/></svg>
+    <span>${escapeHTML(label)}</span>
+    <input type="checkbox" value="${escapeHTML(value)}"${selected.includes(value) ? ' checked' : ''}>
+  </label>`;
+}
+
+function contactChoice(contact, addressAttribute, query = '') {
+  return `<button class="search-picker__contact" type="button" ${addressAttribute}="${escapeHTML(contact.email)}">
+    ${avatarHTML(contact.avatar, 'avatar search-picker__avatar')}
+    <span class="search-picker__person">${highlightSearch(contact.name, query)}<small>${highlightSearch(contact.email, query)}</small></span>
+    ${contact.you ? '<span class="search-picker__you">Vous</span>' : ''}
+  </button>`;
+}
+
+function mailContacts(emails, contacts, direction) {
+  const saved = new Map();
+  function add(contact) {
+    const email = contact.email.trim();
+    const id = email.toLowerCase();
+    if (!id.includes('@') || saved.has(id)) return;
+    const name = contact.name || email;
+    const avatar = contact.avatar || { kind: 'letter', letter: initials(name).slice(0, 1), color: colorFor(name) };
+    saved.set(id, { ...contact, name, email, avatar });
+  }
+  const profile = state.profile;
+  add({
+    name: profile.name, email: profile.email, you: true,
+    avatar: profile.photo ? { kind: 'photo', photo: profile.photo }
+      : { kind: 'letter', letter: profile.initials, color: profile.color },
+  });
+  contacts.forEach(add);
+  const recent = new Set([profile.email.toLowerCase()]);
+  for (const mail of emails) {
+    if (mail.is_pending ?? (Date.parse(mail.scheduled_at) > Date.now())) continue;
+    const recipients = mail.recipient.split(/[;,]/).map((email) => email.trim()).filter(Boolean);
+    add({ name: mail.sender_name, email: mail.sender_email, avatar: mail.avatar });
+    for (const email of recipients) add({ email });
+    if (direction !== 'to') recent.add(mail.sender_email.trim().toLowerCase());
+    if (direction !== 'from') recipients.forEach((email) => recent.add(email.toLowerCase()));
+  }
+  return { contacts: [...saved.values()], recent: [...recent].map((id) => saved.get(id)).filter(Boolean) };
+}
+
+function renderPickerContacts(key) {
+  const search = state.search;
+  const directory = mailContacts(search.emails, search.contacts || [], key);
+  const q = foldSearchText(pickerInput.value.trim());
+  const suggestions = q ? [] : directory.recent.slice(0, 8);
+  const contacts = directory.contacts.filter((item) => foldSearchText(`${item.name} ${item.email}`).includes(q))
+    .sort((a, b) => a.name.localeCompare(b.name, 'fr', { sensitivity: 'base' }));
+  const groups = new Map();
+  for (const contact of contacts) {
+    const first = foldSearchText(contact.name)[0]?.toUpperCase();
+    const letter = /^[A-Z]$/.test(first) ? first : '#';
+    if (!groups.has(letter)) groups.set(letter, []);
+    groups.get(letter).push(contact);
+  }
+  const row = (contact) => contactChoice(contact, 'data-picker-address', pickerInput.value.trim());
+  pickerItems.innerHTML = (search.filters[key] ? '<button class="search-picker__action" type="button" data-picker-clear>Retirer le filtre</button>' : '')
+    + (suggestions.length ? `<h3 class="search-picker__group">Suggestions</h3>${suggestions.map(row).join('')}` : '')
+    + (groups.size ? `<h3 class="search-picker__group">Tous les contacts</h3>${[...groups].map(([letter, entries]) =>
+      `<div role="group" aria-label="${letter}"><p class="search-picker__group">${letter}</p>${entries.map(row).join('')}</div>`
+    ).join('')}` : '<div class="empty">Aucun contact trouvé.</div>');
+}
+
+function renderSearchPicker() {
+  const key = filterDialog.dataset.filter;
+  const value = state.search.filters[key];
+  if (key === 'from' || key === 'to') return renderPickerContacts(key);
+  if (key === 'date') {
+    pickerItems.innerHTML = DATE_FILTERS.map(([id, title]) =>
+      `<label class="search-picker__row search-picker__row--date">
+        <input type="radio" name="searchDatePreset" value="${id}"${(value || '') === id ? ' checked' : ''}>
+        <span>${title}</span>
+      </label>`
+    ).join('') + '<button class="search-picker__action" type="button" data-picker-custom-date>Plage personnalisée</button>';
+    return;
+  }
+  const options = key === 'label'
+    ? searchLabelOptions().filter(([, label]) => foldSearchText(label).includes(foldSearchText(pickerInput.value.trim())))
+    : Object.entries(ATTACHMENT_FILTERS).map(([id, { title, icon }]) => [id, title, icon]);
+  pickerItems.innerHTML = options.map(([id, label, icon]) => pickerCheckbox(id, label, icon, value || [], key === 'attachment')).join('')
+    || '<div class="empty">Aucun libellé trouvé.</div>';
+}
+
+searchFilters.addEventListener('click', (event) => {
+  const chip = event.target.closest('[data-search-filter]');
+  const search = state.search;
+  if (!chip || !search) return;
+  const key = chip.dataset.searchFilter;
+  if (key === 'unread' || key === 'calendar') {
+    setSearchFilter(key, !search.filters[key]);
+    return;
+  }
+  const person = key === 'from' || key === 'to';
+  filterDialog.dataset.filter = key;
+  $('#searchFilterTitle').textContent = SEARCH_FILTERS[key].title;
+  $('#searchFilterForm').hidden = !person && key !== 'label';
+  pickerDates.hidden = true;
+  pickerInput.value = '';
+  pickerInput.placeholder = person ? 'Saisissez un nom ou une adresse e-mail' : 'Rechercher des libellés';
+  pickerInput.setAttribute('aria-label', pickerInput.placeholder);
+  renderSearchPicker();
+  filterDialog.showModal();
+  pickerItems.scrollTop = 0;
+  if (!person || search.contacts) return;
+  api('/api/contacts').then(({ contacts }) => {
+    search.contacts = contacts;
+    if (state.search === search && filterDialog.open && ['from', 'to'].includes(filterDialog.dataset.filter)) {
+      renderSearchPicker();
+    }
+  }).catch(() => {}); // Les adresses des messages restent disponibles.
+});
+
+pickerInput.addEventListener('input', () => {
+  renderSearchPicker();
+  pickerItems.scrollTop = 0;
+});
+
 $('#searchFilterForm').addEventListener('submit', (event) => {
   event.preventDefault();
-  applySearchFilter(filterDialog.dataset.filter === 'from' || filterDialog.dataset.filter === 'to'
-    ? $('#searchFilterInput').value.trim()
-    : $('#searchFilterSelect').value);
+  const key = filterDialog.dataset.filter;
+  if (key !== 'label') setSearchFilter(key, pickerInput.value.trim(), true);
 });
-$('#searchFilterRemove').addEventListener('click', () => applySearchFilter(''));
+
+pickerItems.addEventListener('change', (event) => {
+  const field = event.target;
+  const key = filterDialog.dataset.filter;
+  if (field.name === 'searchDatePreset') return setSearchFilter('date', field.value, true);
+  if (field.type !== 'checkbox') return;
+  const values = new Set(state.search.filters[key] || []);
+  if (field.checked) values.add(field.value);
+  else values.delete(field.value);
+  if (key === 'attachment' && field.checked) {
+    if (field.value === 'any') {
+      values.clear();
+      values.add('any');
+    } else {
+      values.delete('any');
+    }
+    pickerItems.querySelectorAll('input[type="checkbox"]').forEach((input) => { input.checked = values.has(input.value); });
+  }
+  setSearchFilter(key, [...values]);
+});
+
+pickerItems.addEventListener('click', (event) => {
+  const contact = event.target.closest('[data-picker-address]');
+  const key = filterDialog.dataset.filter;
+  if (contact) return setSearchFilter(key, contact.dataset.pickerAddress, true);
+  if (event.target.closest('[data-picker-clear]')) return setSearchFilter(key, '', true);
+  if (!event.target.closest('[data-picker-custom-date]')) return;
+  const { from = '', to = '' } = state.search.filters.date || {};
+  $('#searchDateFrom').value = from;
+  $('#searchDateTo').value = to;
+  $('#searchDateTo').min = from;
+  pickerDates.hidden = false;
+  $('#searchDateFrom').focus();
+});
+
+$('#searchDateFrom').addEventListener('input', (event) => {
+  $('#searchDateTo').min = event.target.value;
+});
+pickerDates.addEventListener('submit', (event) => {
+  event.preventDefault();
+  setSearchFilter('date', { from: $('#searchDateFrom').value, to: $('#searchDateTo').value }, true);
+});
 $('#searchFilterCancel').addEventListener('click', () => filterDialog.close());
 
 /* ---------------------------------------------- rafraîchissement doux */
