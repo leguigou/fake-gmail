@@ -14,7 +14,7 @@ const state = {
   counts: { inbox: 0, total: 0, scheduled: 0, starred: 0, trash: 0 },
   labelCounts: [],
   current: null,
-  query: '',
+  search: null,
   me: 'camille@atelier-lumiere.fr',
   profile: { name: 'Camille Aubert', email: 'camille@atelier-lumiere.fr', initials: 'CA', color: '#3f4757', photo: '' },
   contacts: [],
@@ -199,18 +199,24 @@ function applyAvatar(el, avatar) {
 function rowHTML(email) {
   const unread = !email.is_read;
   const dateIso = email.scheduled_at;
-  const pending = state.view === 'scheduled' || state.view === 'snoozed';
+  const search = state.search;
+  const pending = !search && (state.view === 'scheduled' || state.view === 'snoozed');
+  const query = search?.query || '';
+  const preview = `<span class="row__preview">${highlightSearch(previewOf(email), query)}</span>`;
+  const folder = ({ inbox: 'Boîte de réception', archive: 'Archives', trash: 'Corbeille' })[email.folder];
   return `
     <div class="row ${unread ? 'is-unread' : ''} ${sel.has(String(email.id)) ? 'is-selected' : ''}" data-id="${email.id}">
       ${avatarHTML(email.avatar, 'row__avatar')}
       <div class="row__check"><span><svg viewBox="0 0 24 24"><path d="M9.5 16.2 5.3 12l1.4-1.4 2.8 2.8 6-6L16.9 8.8l-7.4 7.4Z"/></svg></span></div>
       <div class="row__body">
         <div class="row__nameline">
-          ${CHEV}
-          <span class="row__name">${escapeHTML(email.sender_name)}</span>
+          ${search ? '' : CHEV}
+          <span class="row__name">${highlightSearch(email.sender_name, query)}</span>
         </div>
-        <span class="row__subject">${escapeHTML(email.subject || '(sans objet)')}</span>
-        <span class="row__preview">${escapeHTML(previewOf(email))}</span>
+        <span class="row__subject">${highlightSearch(email.subject || '(sans objet)', query)}</span>
+        ${search && folder
+          ? `<div class="row__previewline">${preview}<span class="row__folder">${folder}</span></div>`
+          : preview}
       </div>
       <div class="row__meta">
         <div class="row__dateline">
@@ -230,6 +236,14 @@ function rowHTML(email) {
 
 function escapeHTML(str) {
   return String(str ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function highlightSearch(text, query) {
+  if (!query) return escapeHTML(text);
+  const literal = query.replace(/[.*+?^$\x7b\x7d()|[\]\\]/g, '\\$&');
+  return String(text ?? '').split(new RegExp(`(${literal})`, 'giu')).map((part, index) =>
+    index % 2 ? `<mark>${escapeHTML(part)}</mark>` : escapeHTML(part)
+  ).join('');
 }
 
 const EMPTY = {
@@ -315,20 +329,67 @@ function renderDrawer() {
   });
 }
 
-function render() {
-  const q = state.query.trim().toLowerCase();
-  const emails = q
-    ? state.emails.filter((e) =>
-        [e.sender_name, e.subject, e.preview || '', e.body, e.sender_email]
-          .join(' ')
-          .toLowerCase()
-          .includes(q)
-      )
-    : state.emails;
+function emailsForSearch() {
+  const { query, filters, emails } = state.search;
+  const { label, from, to, attachment } = filters;
+  return emails.filter((email) =>
+    (!label || (label === 'Boîte de réception' ? email.folder === 'inbox' : email.label === label)) &&
+    (!from || `${email.sender_name} ${email.sender_email}`.toLowerCase().includes(from.toLowerCase())) &&
+    (!to || email.recipient.toLowerCase().includes(to.toLowerCase())) &&
+    (!attachment || Boolean(email.has_attachments) === (attachment === 'with')) &&
+    (!query || [email.sender_name, email.sender_email, email.recipient, email.subject, email.body]
+      .join(' ').toLowerCase().includes(query.toLowerCase()))
+  );
+}
 
+function addressOptions(emails, query = '', role = '') {
+  const matches = new Map();
+  const q = query.toLowerCase();
+  function add(value, name = '') {
+    for (const address of value.split(/[;,]/).map((part) => part.trim())) {
+      const key = address.toLowerCase();
+      if (key.includes('@') && (key.includes(q) || name.toLowerCase().includes(q))) {
+        if (!matches.has(key)) matches.set(key, address);
+      }
+    }
+  }
+  for (const email of emails) {
+    if (role !== 'to') add(email.sender_email, email.sender_name);
+    if (role !== 'from') add(email.recipient);
+  }
+  return [...matches.values()];
+}
+
+function renderSearch() {
+  const { query, filters, ready, failed, submitted } = state.search;
+  if (!query && !Object.values(filters).some(Boolean)) {
+    listEl.innerHTML = '<div class="empty">Recherche par mot-clé ou avec les filtres.</div>';
+    return;
+  }
+  if (!ready) {
+    listEl.innerHTML = failed
+      ? '<div class="empty"><strong>Recherche indisponible</strong>Tire la liste vers le bas pour réessayer.</div>'
+      : '<div class="empty">Recherche en cours…</div>';
+    return;
+  }
+  const matches = emailsForSearch();
+  const addresses = query && !submitted ? addressOptions(matches, query).slice(0, 6) : [];
+  const suggestions = addresses.length ? `<ul class="search-suggestions" aria-label="Suggestions d’adresses">${addresses.map((address) =>
+    `<li><button class="search-suggestion" type="button" data-search-address="${escapeHTML(address)}">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-search-person"/></svg>
+      <span>${escapeHTML(address)}</span>
+    </button></li>`
+  ).join('')}</ul>` : '';
+  listEl.innerHTML = suggestions + (matches.length
+    ? `<h2 class="search-results-title">${submitted ? 'Résultats' : 'Résultats rapides'}</h2>${matches.map(rowHTML).join('')}`
+    : '<div class="empty"><strong>Aucun résultat</strong>Essaie un autre mot-clé ou ajuste les filtres.</div>');
+}
+
+function renderFolder() {
+  const emails = state.emails;
   let bundles = '';
   const bundled = new Set();
-  if (state.view === 'inbox' && !q && !state.title) {
+  if (state.view === 'inbox' && !state.title) {
     const groups = new Map();
     for (const m of state.emails) {
       if (!m.label || m.label === 'Boîte de réception') continue;
@@ -342,16 +403,17 @@ function render() {
   const visible = bundled.size ? emails.filter((m) => !bundled.has(m.label)) : emails;
 
   if (!visible.length && !bundles) {
-    const [title, sub] = q
-      ? ['Aucun résultat', `Rien ne correspond à « ${escapeHTML(state.query)} ».`]
-      : state.title ? ['Aucun message', 'Les messages associés à ce libellé apparaîtront ici.']
-        : EMPTY[state.view] || EMPTY.inbox;
+    const [title, sub] = state.title ? ['Aucun message', 'Les messages associés à ce libellé apparaîtront ici.']
+      : EMPTY[state.view] || EMPTY.inbox;
     listEl.innerHTML = `<div class="empty"><strong>${title}</strong>${sub}</div>`;
   } else {
     listEl.innerHTML = bundles + visible.map(rowHTML).join('');
   }
-  if (!visible.length && bundles) listEl.innerHTML = bundles;
+}
 
+function render() {
+  if (state.search) renderSearch();
+  else renderFolder();
   const badge = $('#navBadge');
   const unread = state.counts.primary ?? state.counts.inbox;
   badge.textContent = formatCount(unread);
@@ -368,13 +430,12 @@ function render() {
 
 let stateRequest = 0;
 let loadedView;
-let searchTimer;
 
 async function load({ refresh = false } = {}) {
-  const { view, title, query } = state;
+  const { view, title, search } = state;
   const request = ++stateRequest;
-  const viewKey = JSON.stringify([view, title, query]);
-  const apiView = query || title ? 'search' : view;
+  const viewKey = JSON.stringify([view, title, Boolean(search)]);
+  const apiView = search || title ? 'search' : view;
   let data;
   try {
     data = await api(`/api/state?view=${encodeURIComponent(apiView)}`);
@@ -385,18 +446,20 @@ async function load({ refresh = false } = {}) {
   if (request !== stateRequest) return;
 
   const inboxCategory = title !== 'Achats' && Object.hasOwn(CATEGORIES, title);
-  const emails = title && !query
+  const emails = title && !search
     ? data.emails.filter((m) => m.label === title && (inboxCategory ? m.folder === 'inbox' : m.folder !== 'trash'))
     : data.emails;
   const labelCounts = data.labelCounts || [];
   const sameView = loadedView === viewKey;
-  const newMail = refresh && sameView && view === 'inbox' && !title && !query
+  const newMail = refresh && sameView && view === 'inbox' && !title && !search
     && emails.some((email) => !state.emails.some((previous) => previous.id === email.id));
   const changed = !sameView || JSON.stringify(data.counts) !== JSON.stringify(state.counts)
     || JSON.stringify(labelCounts) !== JSON.stringify(state.labelCounts)
-    || JSON.stringify(emails) !== JSON.stringify(state.emails);
+    || Boolean(search && !search.ready)
+    || JSON.stringify(emails) !== JSON.stringify(search?.emails || state.emails);
   loadedView = viewKey;
-  state.emails = emails;
+  if (search) Object.assign(search, { emails, ready: true, failed: false });
+  else state.emails = emails;
   state.counts = data.counts;
   state.labelCounts = labelCounts;
   if (data.profile && (!refresh || !sameView)) {
@@ -409,9 +472,7 @@ async function load({ refresh = false } = {}) {
 }
 
 function navigate(view, title = null) {
-  clearTimeout(searchTimer);
-  $('#search').value = '';
-  state.query = '';
+  resetSearch();
   state.view = view;
   state.title = title;
   return load();
@@ -458,7 +519,8 @@ function closeRead() {
 /* ------------------------------------------------------------- actions */
 
 async function toggleStar(id) {
-  const email = state.emails.find((e) => String(e.id) === String(id)) || state.current;
+  const emails = state.search?.emails || state.emails;
+  const email = emails.find((e) => String(e.id) === String(id)) || state.current;
   const next = !(email && email.is_starred);
   await api(`/api/emails/${id}`, { method: 'PATCH', body: JSON.stringify({ is_starred: next }) });
   if (state.current && String(state.current.id) === String(id)) {
@@ -1033,7 +1095,7 @@ function toggleSel(id) {
 
 function updateSelBar() {
   $('#selCount').textContent = String(sel.size);
-  const total = state.emails.length;
+  const total = (state.search ? emailsForSearch() : state.emails).length;
   $('#selAllRow').classList.toggle('is-on', total > 0 && sel.size >= total);
 }
 
@@ -1124,6 +1186,12 @@ listEl.addEventListener('contextmenu', (e) => {
 });
 
 listEl.addEventListener('click', async (e) => {
+  const suggestion = e.target.closest('[data-search-address]');
+  if (suggestion && state.search && !selMode) {
+    $('#search').value = suggestion.dataset.searchAddress;
+    submitSearch();
+    return;
+  }
   const bundle = e.target.closest('[data-bundle]');
   if (bundle && !selMode) {
     try {
@@ -1214,13 +1282,14 @@ $('#selUnread').addEventListener('click', () => applySel({ is_read: false }, 'ma
 $('#selArchive').addEventListener('click', () => applySel({ folder: 'archive' }, 'archivé(s)'));
 $('#selDelete').addEventListener('click', () => applySel({ folder: 'trash' }, 'supprimé(s)'));
 $('#selAll').addEventListener('click', () => {
-  if (sel.size >= state.emails.length) {
+  const emails = state.search ? emailsForSearch() : state.emails;
+  if (sel.size >= emails.length) {
     sel.clear();
     render();
     exitSelection();
     return;
   }
-  state.emails.forEach((m) => sel.add(String(m.id)));
+  emails.forEach((m) => sel.add(String(m.id)));
   render();
   updateSelBar();
 });
@@ -1346,38 +1415,249 @@ $('#btnCompose').addEventListener('click', () => {
 
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
-  if (readAction.open || readOptions.matches(':popover-open')) return;
+  if (readAction.open || readOptions.matches(':popover-open') || $('#searchFilterDialog').open) return;
   if (selMode) return exitSelection();
   if ($('#contactSheet').classList.contains('is-open')) return closeContactSheet();
   if ($('#contactsPanel').classList.contains('is-open')) return closeContacts();
   if ($('#profileSheet').classList.contains('is-open')) return closeProfile();
   if ($('#compose').classList.contains('is-open')) return closeCompose();
   if ($('#readPanel').classList.contains('is-open')) return closeRead();
+  if (state.search) return closeSearch();
   setDrawer(false);
 });
 
 /* --------------------------------------------------------------- search */
 
-$('#search').addEventListener('input', (e) => {
-  clearTimeout(searchTimer);
-  const query = e.target.value.trim();
-  if (query === state.query) return;
-  if (!query) {
-    state.query = '';
-    load().catch((err) => toast(err.message));
-    return;
+const searchInput = $('#search');
+const searchFilters = $('#searchFilters');
+const filterDialog = $('#searchFilterDialog');
+const SEARCH_FILTERS = {
+  label: { title: 'Libellés' },
+  from: { title: 'De' },
+  to: { title: 'À' },
+  attachment: { title: 'Pièce jointe' },
+};
+const ATTACHMENT_FILTERS = {
+  with: 'Avec pièce jointe',
+  without: 'Sans pièce jointe',
+};
+
+function updateSearchControls() {
+  const search = state.search;
+  app.classList.toggle('is-searching', Boolean(search));
+  $('#btnSearchBack').hidden = !search;
+  $('#btnSearchClear').hidden = !search || !searchInput.value;
+  searchFilters.hidden = !search;
+  if (!search) return;
+  for (const button of searchFilters.querySelectorAll('[data-search-filter]')) {
+    const key = button.dataset.searchFilter;
+    const value = search.filters[key];
+    const title = SEARCH_FILTERS[key].title;
+    const detail = key === 'attachment' ? ATTACHMENT_FILTERS[value] : value;
+    button.querySelector('span').textContent = detail ? (key === 'from' || key === 'to' ? `${title} · ${detail}` : detail) : title;
+    button.classList.toggle('is-active', Boolean(value));
   }
-  searchTimer = setTimeout(() => {
-    state.query = query;
-    load().catch((err) => toast(err.message));
-  }, 150);
+}
+
+function resetSearch() {
+  state.search = null;
+  searchInput.value = '';
+  updateSearchControls();
+}
+
+function openSearch() {
+  if (state.search) return;
+  const search = {
+    emails: [], filters: {}, query: '', ready: false, failed: false, submitted: false,
+    previousScroll: listEl.scrollTop,
+  };
+  state.search = search;
+  updateSearchControls();
+  render();
+  listEl.scrollTop = 0;
+  load().catch(() => {
+    if (state.search !== search) return;
+    search.failed = true;
+    render();
+  });
+}
+
+function closeSearch() {
+  const previousScroll = state.search?.previousScroll || 0;
+  resetSearch();
+  $('#btnMenu').focus({ preventScroll: true });
+  render();
+  listEl.scrollTop = previousScroll;
+  load().catch((err) => toast(err.message));
+}
+
+function updateSearchQuery(submitted = false) {
+  if (!state.search) openSearch();
+  state.search.query = searchInput.value.trim();
+  state.search.submitted = submitted;
+  updateSearchControls();
+  renderSearch();
+  listEl.scrollTop = 0;
+}
+
+function submitSearch() {
+  updateSearchQuery(true);
+  searchInput.blur();
+}
+
+searchInput.addEventListener('focus', openSearch);
+searchInput.addEventListener('input', () => updateSearchQuery());
+searchInput.addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter' || event.isComposing) return;
+  event.preventDefault();
+  submitSearch();
 });
+$('#btnSearchBack').addEventListener('click', closeSearch);
+$('#btnSearchClear').addEventListener('click', () => {
+  searchInput.value = '';
+  updateSearchQuery();
+  searchInput.focus();
+});
+
+searchFilters.addEventListener('click', (event) => {
+  const chip = event.target.closest('[data-search-filter]');
+  if (!chip || !state.search) return;
+  const key = chip.dataset.searchFilter;
+  const { emails, filters } = state.search;
+  const person = key === 'from' || key === 'to';
+  const value = filters[key] || '';
+  const selection = $('#searchFilterSelect');
+  const input = $('#searchFilterInput');
+  filterDialog.dataset.filter = key;
+  $('#searchFilterTitle').textContent = SEARCH_FILTERS[key].title;
+  $('#searchFilterOptions').hidden = person;
+  $('#searchFilterPerson').hidden = !person;
+  $('#searchFilterRemove').hidden = !value;
+  if (person) {
+    input.value = value;
+    $('#searchFilterAddresses').replaceChildren(...addressOptions(emails, '', key).map((address) => new Option(address, address)));
+  } else {
+    const labels = new Set([...Array.from($('#fLabel').options, (option) => option.value), ...state.labelCounts.map((entry) => entry.label)]);
+    const options = key === 'label'
+      ? [['', 'Tous les libellés'], ...Array.from(labels, (label) => [label, label])]
+      : [['', 'Avec ou sans pièce jointe'], ...Object.entries(ATTACHMENT_FILTERS)];
+    selection.replaceChildren(...options.map(([id, name]) => new Option(name, id)));
+    selection.value = value;
+  }
+  filterDialog.showModal();
+  (person ? input : selection).focus();
+});
+
+function applySearchFilter(value) {
+  state.search.filters[filterDialog.dataset.filter] = value;
+  filterDialog.close();
+  updateSearchControls();
+  renderSearch();
+  listEl.scrollTop = 0;
+}
+
+$('#searchFilterForm').addEventListener('submit', (event) => {
+  event.preventDefault();
+  applySearchFilter(filterDialog.dataset.filter === 'from' || filterDialog.dataset.filter === 'to'
+    ? $('#searchFilterInput').value.trim()
+    : $('#searchFilterSelect').value);
+});
+$('#searchFilterRemove').addEventListener('click', () => applySearchFilter(''));
+$('#searchFilterCancel').addEventListener('click', () => filterDialog.close());
 
 /* ---------------------------------------------- rafraîchissement doux */
 
 function refreshMail() {
   return load({ refresh: true }).catch(() => {});
 }
+
+/* --------------------------------------------------- geste d’actualisation */
+
+const pullRefresh = $('#pullRefresh');
+const PULL_THRESHOLD = 72;
+let pull = null;
+let refreshing = false;
+
+function showPull(distance, state = 'idle') {
+  const progress = Math.min(distance / PULL_THRESHOLD, 1);
+  pullRefresh.style.setProperty('--pull-offset', `${Math.min(distance * .52, 64)}px`);
+  pullRefresh.style.setProperty('--pull-angle', `${progress * 300}deg`);
+  pullRefresh.style.setProperty('--pull-opacity', Math.min(1, progress * 1.8));
+  pullRefresh.dataset.state = state;
+}
+
+function cancelPull() {
+  if (pull?.dragging) showPull(0);
+  releasePull();
+}
+
+function releasePull() {
+  const gesture = pull;
+  pull = null;
+  gesture?.listeners.abort();
+  return gesture;
+}
+
+async function refreshFromPull() {
+  refreshing = true;
+  listEl.setAttribute('aria-busy', 'true');
+  showPull(PULL_THRESHOLD, 'loading');
+  const feedback = new Promise((resolve) => setTimeout(resolve, 420));
+  try {
+    await load({ refresh: true });
+  } catch {
+    toast('Actualisation impossible. Vérifie la connexion.');
+  } finally {
+    await feedback;
+    listEl.removeAttribute('aria-busy');
+    showPull(0);
+    refreshing = false;
+  }
+}
+
+listEl.addEventListener('touchstart', (event) => {
+  if (event.touches.length !== 1) return cancelPull();
+  if (refreshing || selMode || listEl.scrollTop > 0) return;
+  const [finger] = event.touches;
+  const listeners = new AbortController();
+  const { target } = event;
+  pull = { id: finger.identifier, x: finger.clientX, y: finger.clientY, distance: 0, dragging: false, listeners };
+  // Une arrivée planifiée peut remplacer le message touché pendant le geste.
+  target.addEventListener('touchmove', (move) => {
+    if (!target.isConnected) movePull(move);
+  }, { passive: false, signal: listeners.signal });
+  target.addEventListener('touchend', finishPull, { passive: false, signal: listeners.signal });
+  target.addEventListener('touchcancel', cancelPull, { passive: true, signal: listeners.signal });
+}, { passive: true });
+
+function movePull(event) {
+  if (!pull) return;
+  const [finger] = event.touches;
+  if (event.touches.length !== 1 || finger.identifier !== pull.id || selMode || !event.cancelable) {
+    return cancelPull();
+  }
+  const dx = Math.abs(finger.clientX - pull.x);
+  const dy = finger.clientY - pull.y;
+  if (!pull.dragging) {
+    if (Math.max(dx, Math.abs(dy)) < 6) return;
+    if (dy <= dx || listEl.scrollTop > 0) return cancelPull();
+    cancelPress();
+    pull.dragging = true;
+  }
+  event.preventDefault();
+  pull.distance = Math.max(0, dy);
+  showPull(pull.distance, pull.distance >= PULL_THRESHOLD ? 'ready' : 'pulling');
+}
+
+function finishPull(event) {
+  const gesture = releasePull();
+  if (!gesture?.dragging) return;
+  if (event.cancelable) event.preventDefault();
+  if (gesture.distance >= PULL_THRESHOLD) refreshFromPull();
+  else showPull(0);
+}
+
+listEl.addEventListener('touchmove', movePull, { passive: false });
 
 setInterval(refreshMail, 20_000);
 document.addEventListener('visibilitychange', () => {
