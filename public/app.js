@@ -165,6 +165,8 @@ async function api(url, options = {}) {
 const STAR_OUTLINE = `<svg viewBox="0 0 24 24"><path d="M22 9.24l-7.19-.62L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21 12 17.27 18.18 21l-1.63-7.03L22 9.24ZM12 15.4l-3.76 2.27 1-4.28-3.32-2.88 4.38-.38L12 6.1l1.71 4.04 4.38.38-3.32 2.88 1 4.28L12 15.4Z"/></svg>`;
 const STAR_FILLED = `<svg viewBox="0 0 24 24"><path d="M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21 12 17.27Z"/></svg>`;
 
+const CHEV = `<svg class="chev" viewBox="0 0 24 24"><path d="M9.2 5.6 15.6 12l-6.4 6.4z"/></svg>`;
+
 function rowHTML(email) {
   const unread = !email.is_read;
   const dateIso = email.scheduled_at;
@@ -172,7 +174,10 @@ function rowHTML(email) {
     <div class="row ${unread ? 'is-unread' : ''}" data-id="${email.id}">
       <div class="row__avatar" style="background:${colorFor(email.sender_name)}">${initials(email.sender_name)}</div>
       <div class="row__body">
-        <span class="row__name">${escapeHTML(email.sender_name)}</span>
+        <div class="row__nameline">
+          ${CHEV}
+          <span class="row__name">${escapeHTML(email.sender_name)}</span>
+        </div>
         <span class="row__subject">${escapeHTML(email.subject || '(sans objet)')}</span>
         <span class="row__preview">${escapeHTML(previewOf(email))}</span>
       </div>
@@ -547,6 +552,12 @@ setInterval(async () => {
 }, 20000);
 
 /* ----------------------------------------------------------------- boot */
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  });
+}
 
 load('inbox').catch((err) => {
   listEl.innerHTML = `<div class="empty"><strong>Connexion impossible</strong>${err.message}</div>`;
