@@ -31,7 +31,75 @@ db.exec(`
     created_at   TEXT    NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_emails_sched ON emails (scheduled_at);
+  CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
 `);
+
+/* --------------------------------------------------------------- profile */
+
+const PROFILE_DEFAULTS = {
+  name: 'Camille Aubert',
+  email: 'camille@atelier-lumiere.fr',
+  initials: '',
+  color: '#3f4757',
+  photo: '',
+};
+
+const AVATAR_RE = /^avatar-[a-z0-9]+\.(png|jpg|webp)$/i;
+
+function getSetting(key, fallback = '') {
+  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(`profile.${key}`);
+  return row ? row.value : fallback;
+}
+
+function setSetting(key, value) {
+  db.prepare(
+    `INSERT INTO settings (key, value) VALUES (?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+  ).run(`profile.${key}`, String(value ?? ''));
+}
+
+function initialsFrom(name) {
+  const parts = String(name || '')
+    .replace(/[.'’]/g, ' ')
+    .trim()
+    .split(/[\s-]+/)
+    .filter((w) => w && !/^(de|du|des|la|le|les|et|and|the|of|&)$/i.test(w));
+  return (parts.length ? parts : ['?'])
+    .slice(0, 2)
+    .map((w) => w[0])
+    .join('')
+    .toUpperCase();
+}
+
+function readProfile() {
+  const name = getSetting('name', PROFILE_DEFAULTS.name);
+  const photo = getSetting('photo', '');
+  return {
+    name,
+    email: getSetting('email', PROFILE_DEFAULTS.email),
+    initials: (getSetting('initials', '') || initialsFrom(name)).toUpperCase().slice(0, 3),
+    initialsSet: getSetting('initials', ''),
+    color: getSetting('color', PROFILE_DEFAULTS.color),
+    photo: photo && AVATAR_RE.test(photo) ? `/media/${photo}` : '',
+  };
+}
+
+function avatarDir() {
+  return DATA_DIR;
+}
+
+function deleteAvatars(keep = '') {
+  for (const f of fs.readdirSync(avatarDir())) {
+    if (AVATAR_RE.test(f) && f !== keep) {
+      try {
+        fs.unlinkSync(path.join(avatarDir(), f));
+      } catch {}
+    }
+  }
+}
 
 /* ---------------------------------------------------------------- helpers */
 
@@ -297,6 +365,8 @@ const MIME = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
   '.json': 'application/json; charset=utf-8',
@@ -335,7 +405,55 @@ const server = http.createServer(async (req, res) => {
         now: nowISO(),
         emails: listEmails(view),
         counts: badgeCounts(),
+        profile: readProfile(),
       });
+    }
+
+    if (p === '/api/profile') {
+      if (req.method === 'GET') return json(res, 200, { profile: readProfile() });
+      if (req.method === 'PATCH') {
+        const b = await readBody(req);
+        if ('name' in b) setSetting('name', clean(b.name, 60).trim() || PROFILE_DEFAULTS.name);
+        if ('email' in b) setSetting('email', clean(b.email, 120).trim());
+        if ('initials' in b) setSetting('initials', clean(b.initials, 3).trim().toUpperCase());
+        if ('color' in b) {
+          const c = clean(b.color, 7);
+          if (!/^#[0-9a-f]{6}$/i.test(c)) return json(res, 400, { error: 'couleur invalide' });
+          setSetting('color', c.toLowerCase());
+        }
+        return json(res, 200, { profile: readProfile() });
+      }
+    }
+
+    if (p === '/api/profile/photo' && req.method === 'POST') {
+      const b = await readBody(req);
+      const m = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(String(b.data || ''));
+      if (!m) return json(res, 400, { error: 'image invalide (png, jpeg ou webp)' });
+      const ext = m[1] === 'jpeg' ? 'jpg' : m[1];
+      const buf = Buffer.from(m[2], 'base64');
+      if (buf.length > 3_000_000) return json(res, 413, { error: 'image trop lourde (3 Mo max)' });
+      deleteAvatars();
+      const file = `avatar-${Date.now().toString(36)}.${ext}`;
+      fs.writeFileSync(path.join(DATA_DIR, file), buf);
+      setSetting('photo', file);
+      return json(res, 200, { profile: readProfile() });
+    }
+
+    if (p === '/api/profile/photo' && req.method === 'DELETE') {
+      deleteAvatars();
+      setSetting('photo', '');
+      return json(res, 200, { profile: readProfile() });
+    }
+
+    const media = p.match(/^\/media\/(avatar-[a-z0-9]+\.(?:png|jpg|webp))$/i);
+    if (media && req.method === 'GET') {
+      const file = path.join(DATA_DIR, media[1]);
+      if (!fs.existsSync(file)) return json(res, 404, { error: 'introuvable' });
+      res.writeHead(200, {
+        'content-type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
+        'cache-control': 'public, max-age=31536000, immutable',
+      });
+      return res.end(fs.readFileSync(file));
     }
 
     if (p === '/api/counts' && req.method === 'GET') {

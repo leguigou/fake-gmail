@@ -14,6 +14,7 @@ const state = {
   current: null,
   query: '',
   me: 'camille@atelier-lumiere.fr',
+  profile: { name: 'Camille Aubert', email: 'camille@atelier-lumiere.fr', initials: 'CA', color: '#3f4757', photo: '' },
 };
 
 const TEMPLATES = [
@@ -266,6 +267,11 @@ async function load(view = state.view) {
   const data = await api(`/api/state?view=${encodeURIComponent(view)}`);
   state.emails = data.emails;
   state.counts = data.counts;
+  if (data.profile) {
+    state.profile = data.profile;
+    state.me = data.profile.email || state.me;
+    applyProfile();
+  }
   render();
 }
 
@@ -328,6 +334,116 @@ async function patchCurrent(payload) {
 }
 
 /* --------------------------------------------------------------- compose */
+
+/* ---------------------------------------------------------------- profil */
+
+const SWATCHES = [
+  '#3f4757', '#c5221f', '#188038', '#1a73e8', '#8430ce', '#e37400',
+  '#00838f', '#b3261e', '#5f6368', '#7b1fa2', '#0b57d0', '#00695c',
+];
+let selectedColor = '#3f4757';
+
+function applyProfile() {
+  const p = state.profile || {};
+  const label = p.initials || initials(p.name || '');
+  for (const el of [$('#meAvatar'), $('#drawerAvatar'), $('#profilePreview')]) {
+    if (!el) continue;
+    el.style.background = p.color || '#3f4757';
+    if (p.photo) {
+      el.innerHTML = `<img src="${p.photo}" alt="">`;
+    } else {
+      el.textContent = label;
+    }
+  }
+  const me = $('#meAvatar');
+  if (me) me.title = p.name || 'Mon profil';
+  const rm = $('#btnRemovePhoto');
+  if (rm) rm.style.display = p.photo ? '' : 'none';
+}
+
+function renderSwatches() {
+  $('#swatches').innerHTML = SWATCHES.map(
+    (c) =>
+      `<button class="swatch ${c.toLowerCase() === selectedColor.toLowerCase() ? 'is-active' : ''}"
+        data-color="${c}" style="background:${c}" aria-label="Couleur ${c}"></button>`
+  ).join('');
+}
+
+function openProfile() {
+  const p = state.profile || {};
+  $('#pName').value = p.name || '';
+  const auto = !p.initialsSet;
+  $('#pInitials').value = p.initials || '';
+  $('#pInitials').dataset.auto = auto ? '1' : '';
+  $('#pEmail').value = p.email || '';
+  selectedColor = p.color || '#3f4757';
+  renderSwatches();
+  applyProfile();
+  $('#profileSheet').classList.add('is-open');
+}
+
+function closeProfile() {
+  $('#profileSheet').classList.remove('is-open');
+}
+
+async function saveProfile() {
+  try {
+    const { profile } = await api('/api/profile', {
+      method: 'PATCH',
+      body: JSON.stringify({
+        name: $('#pName').value,
+        initials: $('#pInitials').dataset.auto ? '' : $('#pInitials').value,
+        email: $('#pEmail').value,
+        color: selectedColor,
+      }),
+    });
+    state.profile = profile;
+    state.me = profile.email || state.me;
+    applyProfile();
+    closeProfile();
+    toast('Profil mis à jour');
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+async function shrinkImage(file, max = 512) {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
+  const w = Math.max(1, Math.round(bitmap.width * scale));
+  const h = Math.max(1, Math.round(bitmap.height * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  canvas.getContext('2d').drawImage(bitmap, 0, 0, w, h);
+  return canvas.toDataURL('image/jpeg', 0.9);
+}
+
+async function uploadPhoto(file) {
+  try {
+    const data = await shrinkImage(file);
+    const { profile } = await api('/api/profile/photo', {
+      method: 'POST',
+      body: JSON.stringify({ data }),
+    });
+    state.profile = profile;
+    applyProfile();
+    toast('Photo enregistrée');
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+async function removePhoto() {
+  try {
+    const { profile } = await api('/api/profile/photo', { method: 'DELETE' });
+    state.profile = profile;
+    applyProfile();
+    toast('Photo retirée');
+  } catch (err) {
+    toast(err.message);
+  }
+}
 
 function openCompose(prefill = {}) {
   $('#fSender').value = prefill.sender ?? 'Studio Lumière';
@@ -490,6 +606,42 @@ $('#btnCancelCompose').addEventListener('click', closeCompose);
 $('#btnSend').addEventListener('click', () => submitCompose());
 $('#fDate').addEventListener('input', updateSendLabel);
 
+/* profil */
+$('#meAvatar').addEventListener('click', openProfile);
+$('#drawerAvatar').addEventListener('click', () => {
+  app.classList.remove('is-drawer-open');
+  openProfile();
+});
+$('#btnCloseProfile').addEventListener('click', closeProfile);
+$('#btnSaveProfile').addEventListener('click', saveProfile);
+$('#btnRemovePhoto').addEventListener('click', removePhoto);
+$('#profilePreview').addEventListener('click', () => $('#avatarFile').click());
+$('#avatarFile').addEventListener('change', (e) => {
+  const file = e.target.files && e.target.files[0];
+  if (file) uploadPhoto(file);
+  e.target.value = '';
+});
+$('#swatches').addEventListener('click', (e) => {
+  const sw = e.target.closest('[data-color]');
+  if (!sw) return;
+  selectedColor = sw.dataset.color;
+  const preview = $('#profilePreview');
+  if (!state.profile.photo) preview.style.background = selectedColor;
+  renderSwatches();
+});
+$('#pName').addEventListener('input', (e) => {
+  const computedInitials = initials(e.target.value);
+  const field = $('#pInitials');
+  if (field.dataset.auto) field.value = computedInitials;
+  if (!state.profile.photo) $('#profilePreview').textContent = computedInitials;
+});
+$('#pInitials').addEventListener('input', (e) => {
+  const field = $('#pInitials');
+  field.dataset.auto = '';
+  const value = e.target.value.toUpperCase();
+  if (!state.profile.photo) $('#profilePreview').textContent = value || initials($('#pName').value);
+});
+
 $('#fTemplate').addEventListener('change', (e) => {
   const tpl = TEMPLATES.find((t) => t.name === e.target.value);
   if (!tpl) return;
@@ -508,6 +660,7 @@ $('#btnCompose').addEventListener('click', () => {
 
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
+  if ($('#profileSheet').classList.contains('is-open')) return closeProfile();
   if ($('#compose').classList.contains('is-open')) return closeCompose();
   if ($('#readPanel').classList.contains('is-open')) return closeRead();
   app.classList.remove('is-drawer-open');

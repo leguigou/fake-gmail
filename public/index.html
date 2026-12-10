@@ -29,7 +29,7 @@
       <input id="search" type="search" placeholder="Rechercher dans les messages" aria-label="Rechercher">
       <svg class="spark" viewBox="0 0 24 24"><path d="M12 2.5l1.85 5.9 5.9 1.85-5.9 1.85L12 18l-1.85-5.9L4.25 10.25l5.9-1.85L12 2.5Zm6.7 10.4l.9 2.85 2.85.9-2.85.9-.9 2.85-.9-2.85-2.85-.9 2.85-.9.9-2.85Z"/></svg>
     </div>
-    <div class="avatar avatar--me" title="Camille Aubert">CA</div>
+    <button class="avatar avatar--me" id="meAvatar" title="Mon profil">CA</button>
   </header>
 
   <nav class="tabs" id="tabs">
@@ -58,7 +58,7 @@
   <aside class="drawer" id="drawer" aria-label="Navigation">
     <div class="drawer__head">
       <div class="logo">Gmail</div>
-      <div class="avatar avatar--me" style="box-shadow:none;width:30px;height:30px;font-size:12px">CA</div>
+      <div class="avatar avatar--me" id="drawerAvatar" style="box-shadow:none;width:30px;height:30px;font-size:12px">CA</div>
     </div>
     <button class="navitem is-active" data-drawer="inbox">
       <svg viewBox="0 0 24 24"><path d="M19 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2Zm0 12h-4a3 3 0 0 1-6 0H5V5h14v10Z"/></svg>
@@ -223,6 +223,56 @@
       <div class="spacer"></div>
       <button class="iconbtn" id="btnCancelCompose" aria-label="Abandonner">
         <svg viewBox="0 0 24 24"><path d="M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12ZM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4Z"/></svg>
+      </button>
+    </div>
+  </section>
+
+  <!-- ==================== profil ==================== -->
+  <section class="sheet" id="profileSheet" aria-label="Mon profil">
+    <div class="sheet__top">
+      <button class="iconbtn" id="btnCloseProfile" aria-label="Retour">
+        <svg viewBox="0 0 24 24"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2Z"/></svg>
+      </button>
+      <div class="sheet__title">Mon profil</div>
+    </div>
+
+    <div class="sheet__scroll">
+      <div class="profile__preview">
+        <div class="profile__avatarwrap">
+          <button class="avatar profile__avatar" id="profilePreview" aria-label="Changer la photo">CA</button>
+          <span class="profile__cam" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M20 5h-3.2l-1.6-2H8.8L7.2 5H4a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2Zm0 13H4V7h4.4l1.6-2h4l1.6 2H20v11ZM12 8.5a4 4 0 1 0 0 8 4 4 0 0 0 0-8Zm0 6a2 2 0 1 1 0-4 2 2 0 0 1 0 4Z"/></svg>
+          </span>
+        </div>
+        <div class="profile__hint">Appuie sur l’avatar pour ajouter une photo</div>
+        <input type="file" id="avatarFile" accept="image/*" hidden>
+      </div>
+
+      <label class="field">
+        <span>Nom</span>
+        <input id="pName" type="text" placeholder="Camille Aubert" autocomplete="off">
+      </label>
+      <label class="field">
+        <span>Initiales</span>
+        <input id="pInitials" type="text" maxlength="3" placeholder="auto" autocomplete="off">
+      </label>
+      <label class="field">
+        <span>E-mail</span>
+        <input id="pEmail" type="email" placeholder="camille@atelier-lumiere.fr" autocomplete="off">
+      </label>
+      <div class="field field--colors">
+        <span>Couleur</span>
+        <div class="swatches" id="swatches"></div>
+      </div>
+      <div class="hint">La couleur et les initiales servent quand il n’y a pas de photo. Enregistre pour appliquer sur tous tes appareils.</div>
+    </div>
+
+    <div class="sheet__bar">
+      <button class="btn" id="btnSaveProfile">Enregistrer</button>
+      <div class="spacer"></div>
+      <button class="btn btn--ghost" id="btnRemovePhoto">Retirer la photo</button>
+      <button hidden class="" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="M21 5h-3.5l-1-1h-5l-1 1H7v2h1.6l1.4 12.2A2 2 0 0 0 12 21h4a2 2 0 0 0 2-1.8L19.4 7H21V5ZM17.4 7l-1.3 11.9c0 .06-.05.1-.1.1h-4c-.05 0-.1-.04-.1-.1L10.6 7h6.8ZM9 3l1-1h4l1 1h-6Z"/></svg>
       </button>
     </div>
   </section>
