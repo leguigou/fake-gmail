@@ -9,11 +9,14 @@ const crypto = require('node:crypto');
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
+const MAX_FILE_BYTES = 10 * 1024 ** 2;
+const MAX_ATTACHMENT_BYTES = 20 * 1024 ** 2;
+const MAX_ATTACHMENTS = 10;
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
 const db = new DatabaseSync(path.join(DATA_DIR, 'mail.db'));
-db.exec('PRAGMA journal_mode = WAL;');
+db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
 db.exec(`
   CREATE TABLE IF NOT EXISTS emails (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -31,6 +34,13 @@ db.exec(`
     created_at   TEXT    NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_emails_sched ON emails (scheduled_at);
+  CREATE TABLE IF NOT EXISTS attachments (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    email_id INTEGER NOT NULL REFERENCES emails (id) ON DELETE CASCADE,
+    name     TEXT    NOT NULL,
+    content  BLOB    NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_attachments_email ON attachments (email_id);
   CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -198,19 +208,29 @@ const json = (res, code, payload) => {
   res.end(body);
 };
 
-const readBody = (req) =>
+const httpError = (status, message) => Object.assign(new Error(message), { status });
+
+const readBody = (req, limit = 1_000_000) =>
   new Promise((resolve, reject) => {
-    let raw = '';
+    const chunks = [];
+    let bytes = 0;
     req.on('data', (c) => {
-      raw += c;
-      if (raw.length > 1_000_000) reject(new Error('payload too large'));
+      if (bytes > limit) return;
+      bytes += c.length;
+      if (bytes > limit) {
+        chunks.length = 0;
+        reject(httpError(413, 'La requête est trop volumineuse.'));
+        return;
+      }
+      chunks.push(c);
     });
     req.on('end', () => {
-      if (!raw) return resolve({});
+      if (bytes > limit) return;
+      if (!bytes) return resolve({});
       try {
-        resolve(JSON.parse(raw));
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
       } catch {
-        reject(new Error('invalid JSON'));
+        reject(httpError(400, 'Le contenu de la requête est invalide.'));
       }
     });
     req.on('error', reject);
@@ -226,19 +246,19 @@ function normaliseDate(value) {
   return d.toISOString();
 }
 
-function badgeCounts() {
+function badgeCounts(now = nowISO()) {
   const row = db
     .prepare(
       `SELECT
          SUM(CASE WHEN folder='inbox' AND scheduled_at <= ? AND is_read = 0 THEN 1 ELSE 0 END) AS inbox,
          SUM(CASE WHEN folder='inbox' AND scheduled_at <= ? THEN 1 ELSE 0 END) AS total,
-         SUM(CASE WHEN folder='inbox' AND scheduled_at >  ? THEN 1 ELSE 0 END) AS scheduled,
+         SUM(CASE WHEN folder != 'trash' AND scheduled_at > ? THEN 1 ELSE 0 END) AS scheduled,
          SUM(CASE WHEN is_starred = 1 AND folder != 'trash' THEN 1 ELSE 0 END)    AS starred,
          SUM(CASE WHEN folder='trash' THEN 1 ELSE 0 END)                          AS trash,
          SUM(CASE WHEN folder='archive' THEN 1 ELSE 0 END)                        AS archive
        FROM emails`
     )
-    .get(nowISO(), nowISO(), nowISO());
+    .get(now, now, now);
   return {
     inbox: row.inbox || 0,
     total: row.total || 0,
@@ -249,8 +269,7 @@ function badgeCounts() {
   };
 }
 
-function listEmails(view) {
-  const now = nowISO();
+function listEmails(view, now = nowISO()) {
   switch (view) {
     case 'scheduled':
       return db
@@ -276,6 +295,8 @@ function listEmails(view) {
         .all();
     case 'all':
       return db.prepare(`SELECT * FROM emails ORDER BY scheduled_at DESC`).all();
+    case 'search':
+      return db.prepare(`SELECT * FROM emails WHERE scheduled_at <= ? ORDER BY scheduled_at DESC`).all(now);
     default:
       return db
         .prepare(
@@ -286,8 +307,71 @@ function listEmails(view) {
   }
 }
 
+const deliveryClients = new Set();
+const nextDelivery = db.prepare(
+  "SELECT scheduled_at FROM emails WHERE scheduled_at > ? AND folder != 'trash' ORDER BY scheduled_at LIMIT 1"
+);
+let deliveryTimer;
+let deliveryAt = Infinity;
+
+function scheduleDelivery() {
+  const now = Date.now();
+  // Une échéance déjà atteinte doit être annoncée avant de choisir la suivante.
+  if (deliveryAt <= now) return;
+  clearTimeout(deliveryTimer);
+  deliveryAt = Infinity;
+  if (!deliveryClients.size) return;
+  const next = nextDelivery.get(new Date(now).toISOString());
+  if (!next) return;
+
+  deliveryAt = Date.parse(next.scheduled_at);
+  deliveryTimer = setTimeout(() => {
+    if (Date.now() >= deliveryAt) {
+      for (const client of deliveryClients) client.write('event: delivery\ndata: {}\n\n');
+    }
+    deliveryAt = Infinity;
+    scheduleDelivery();
+  }, Math.min(deliveryAt - now, 2_147_483_647));
+}
+
+setInterval(() => {
+  for (const client of deliveryClients) client.write(': heartbeat\n\n');
+}, 15_000).unref();
+
 function getEmail(id) {
   return db.prepare('SELECT * FROM emails WHERE id = ?').get(id);
+}
+
+function emailDetails(email) {
+  const attachments = db.prepare(
+    'SELECT id, name, length(content) AS size FROM attachments WHERE email_id = ? ORDER BY id'
+  ).all(email.id);
+  return { ...withAvatars([email])[0], attachments };
+}
+
+function readAttachments(items = []) {
+  if (!Array.isArray(items)) throw httpError(400, 'Liste de pièces jointes invalide.');
+  if (items.length > MAX_ATTACHMENTS) throw httpError(413, 'Ajoutez au maximum 10 fichiers.');
+  let total = 0;
+  return items.map((item) => {
+    let file;
+    if (Number.isSafeInteger(item?.id)) {
+      file = db.prepare('SELECT name, content FROM attachments WHERE id = ?').get(item.id);
+      if (!file) throw httpError(400, 'Une pièce jointe à transférer est introuvable.');
+    } else {
+      const { name, data } = item || {};
+      if (typeof name !== 'string' || typeof data !== 'string'
+        || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) {
+        throw httpError(400, 'Une pièce jointe est invalide.');
+      }
+      const filename = name.split(/[\\/]/).pop().replace(/[\x00-\x1f\x7f]/g, '').trim();
+      file = { name: clean(filename, 255).toWellFormed() || 'piece-jointe', content: Buffer.from(data, 'base64') };
+    }
+    if (file.content.length > MAX_FILE_BYTES) throw httpError(413, 'Chaque fichier doit faire au maximum 10 Mo.');
+    total += file.content.length;
+    if (total > MAX_ATTACHMENT_BYTES) throw httpError(413, 'Les fichiers dépassent 20 Mo au total.');
+    return file;
+  });
 }
 
 /* -------------------------------------------------------------- seed data */
@@ -491,13 +575,30 @@ const server = http.createServer(async (req, res) => {
   const p = url.pathname;
 
   try {
+    if (p === '/api/deliveries' && req.method === 'GET') {
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache, no-transform',
+        'x-accel-buffering': 'no',
+      });
+      deliveryClients.add(res);
+      res.on('close', () => {
+        deliveryClients.delete(res);
+        if (!deliveryClients.size) scheduleDelivery();
+      });
+      res.write(': connected\n\n');
+      scheduleDelivery();
+      return;
+    }
+
     if (p === '/api/state' && req.method === 'GET') {
       const view = url.searchParams.get('view') || 'inbox';
+      const now = nowISO();
       return json(res, 200, {
         view,
-        now: nowISO(),
-        emails: withAvatars(listEmails(view)),
-        counts: badgeCounts(),
+        now,
+        emails: withAvatars(listEmails(view, now)),
+        counts: badgeCounts(now),
         profile: readProfile(),
       });
     }
@@ -676,16 +777,20 @@ const server = http.createServer(async (req, res) => {
       if (!sets.length) return json(res, 400, { error: 'rien à mettre à jour' });
       const stmt = db.prepare(`UPDATE emails SET ${sets.join(', ')} WHERE id = ?`);
       for (const id of ids) stmt.run(...values, id);
+      if ('folder' in patch) scheduleDelivery();
       return json(res, 200, { updated: ids.length, counts: badgeCounts() });
     }
 
     if (p === '/api/emails' && req.method === 'POST') {
-      const b = await readBody(req);
+      const b = await readBody(req, Math.ceil(MAX_ATTACHMENT_BYTES * 4 / 3) + 1_000_000);
       if (!clean(b.sender_name).trim() || !clean(b.subject).trim()) {
         return json(res, 400, { error: 'sender_name et subject sont requis' });
       }
-      const info = db
-        .prepare(
+      const attachments = readAttachments(b.attachments);
+      let id;
+      db.exec('BEGIN');
+      try {
+        const info = db.prepare(
           `INSERT INTO emails
             (sender_name, sender_email, recipient, subject, body, label, folder,
              scheduled_at, is_read, is_starred, verified, created_at)
@@ -703,9 +808,33 @@ const server = http.createServer(async (req, res) => {
           b.verified ? 1 : 0,
           nowISO()
         );
-      ensureContact(clean(b.sender_name, 120).trim(), clean(b.sender_email, 160).trim());
-      const email = getEmail(Number(info.lastInsertRowid));
-      return json(res, 201, { email: withAvatars([email])[0], counts: badgeCounts() });
+        id = Number(info.lastInsertRowid);
+        const insertAttachment = db.prepare('INSERT INTO attachments (email_id, name, content) VALUES (?, ?, ?)');
+        for (const file of attachments) insertAttachment.run(id, file.name, file.content);
+        ensureContact(clean(b.sender_name, 120).trim(), clean(b.sender_email, 160).trim());
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+      scheduleDelivery();
+      return json(res, 201, { email: emailDetails(getEmail(id)), counts: badgeCounts() });
+    }
+
+    const attachment = p.match(/^\/api\/emails\/(\d+)\/attachments\/(\d+)$/);
+    if (attachment && req.method === 'GET') {
+      const file = db.prepare('SELECT name, content FROM attachments WHERE email_id = ? AND id = ?')
+        .get(Number(attachment[1]), Number(attachment[2]));
+      if (!file) return json(res, 404, { error: 'Pièce jointe introuvable.' });
+      const encodedName = encodeURIComponent(file.name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16)}`);
+      res.writeHead(200, {
+        'content-type': 'application/octet-stream',
+        'content-disposition': `attachment; filename="piece-jointe"; filename*=UTF-8''${encodedName}`,
+        'content-length': file.content.length,
+        'x-content-type-options': 'nosniff',
+        'cache-control': 'no-store',
+      });
+      return res.end(file.content);
     }
 
     const m = p.match(/^\/api\/emails\/(\d+)$/);
@@ -717,7 +846,7 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'GET') {
         if (!email.is_read) db.prepare('UPDATE emails SET is_read = 1 WHERE id = ?').run(id);
         return json(res, 200, {
-          email: withAvatars([{ ...email, is_read: 1 }])[0],
+          email: emailDetails({ ...email, is_read: 1 }),
           counts: badgeCounts(),
         });
       }
@@ -739,6 +868,10 @@ const server = http.createServer(async (req, res) => {
           sets.push('folder = ?');
           values.push(folder);
         }
+        if ('label' in b) {
+          sets.push('label = ?');
+          values.push(clean(b.label, 60).trim() || 'Boîte de réception');
+        }
         if (b.scheduled_at) {
           sets.push('scheduled_at = ?');
           values.push(normaliseDate(b.scheduled_at));
@@ -746,15 +879,18 @@ const server = http.createServer(async (req, res) => {
         if (!sets.length) return json(res, 400, { error: 'rien à mettre à jour' });
         values.push(id);
         db.prepare(`UPDATE emails SET ${sets.join(', ')} WHERE id = ?`).run(...values);
+        if ('folder' in b || b.scheduled_at) scheduleDelivery();
         return json(res, 200, { email: getEmail(id), counts: badgeCounts() });
       }
 
       if (req.method === 'DELETE') {
         if (url.searchParams.get('hard') === '1') {
           db.prepare('DELETE FROM emails WHERE id = ?').run(id);
+          scheduleDelivery();
           return json(res, 200, { deleted: true, counts: badgeCounts() });
         }
         db.prepare("UPDATE emails SET folder = 'trash' WHERE id = ?").run(id);
+        scheduleDelivery();
         return json(res, 200, { email: getEmail(id), counts: badgeCounts() });
       }
     }
@@ -763,6 +899,7 @@ const server = http.createServer(async (req, res) => {
 
     return serveStatic(req, res, p);
   } catch (err) {
+    if (err.status) return json(res, err.status, { error: err.message });
     console.error('[error]', err);
     return json(res, 500, { error: err.message });
   }
