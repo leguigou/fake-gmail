@@ -14,6 +14,7 @@ const state = {
   counts: { inbox: 0, total: 0, scheduled: 0, starred: 0, trash: 0 },
   labelCounts: [],
   current: null,
+  thread: [],
   search: null,
   me: 'camille@atelier-lumiere.fr',
   profile: { name: 'Camille Aubert', email: 'camille@atelier-lumiere.fr', initials: 'CA', color: '#3f4757', photo: '' },
@@ -136,6 +137,17 @@ function longDate(iso) {
   return txt.charAt(0).toUpperCase() + txt.slice(1);
 }
 
+function dateInputValue(iso) {
+  const date = new Date(iso);
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
+function updateReadDate(iso) {
+  const date = $('#readDate');
+  date.textContent = shortDate(iso, Date.parse(iso) > Date.now());
+  date.title = longDate(iso);
+}
+
 function previewOf(email) {
   const flat = (email.body || '').replace(/\s+/g, ' ').trim();
   return flat.length > 160 ? flat.slice(0, 160) + '…' : flat;
@@ -197,7 +209,9 @@ function applyAvatar(el, avatar) {
 }
 
 function rowHTML(email) {
-  const unread = !email.is_read;
+  const conversation = selMode ? null : email.conversation;
+  const count = conversation?.count || 1;
+  const unread = conversation ? conversation.unread : !email.is_read;
   const dateIso = email.scheduled_at;
   const search = state.search;
   const pending = search ? Boolean(email.is_pending) : state.view === 'scheduled' || state.view === 'snoozed';
@@ -205,6 +219,7 @@ function rowHTML(email) {
   const preview = `<span class="row__preview">${highlightSearch(previewOf(email), query)}</span>`;
   const folder = pending ? (email.is_snoozed ? 'En attente' : 'Planifié')
     : ({ inbox: 'Boîte de réception', archive: 'Archives', trash: 'Corbeille' })[email.folder];
+  const sender = count > 1 ? conversationSenders(conversation.senders) : email.sender_name;
   return `
     <div class="row ${unread ? 'is-unread' : ''} ${sel.has(String(email.id)) ? 'is-selected' : ''}" data-id="${email.id}">
       ${avatarHTML(email.avatar, 'row__avatar')}
@@ -212,12 +227,14 @@ function rowHTML(email) {
       <div class="row__body">
         <div class="row__nameline">
           ${search ? '' : CHEV}
-          <span class="row__name">${highlightSearch(email.sender_name, query)}</span>
+          <span class="row__name">${highlightSearch(sender, query)}</span>
+          ${count > 1 ? `<span class="row__thread-count" aria-label="${count} messages">${count}</span>` : ''}
         </div>
-        <span class="row__subject">${highlightSearch(email.subject || '(sans objet)', query)}</span>
+        <span class="row__subject">${highlightSearch(count > 1 ? threadSubject(email.subject) : email.subject || '(sans objet)', query)}</span>
         ${search && folder
           ? `<div class="row__previewline">${preview}<span class="row__folder">${folder}</span></div>`
           : preview}
+        ${rowAttachmentChips(conversation?.attachments || [])}
       </div>
       <div class="row__meta">
         <div class="row__dateline">
@@ -233,6 +250,40 @@ function rowHTML(email) {
         </button>
       </div>
     </div>`;
+}
+
+function threadSubject(subject) {
+  return subject.trim().replace(/^(re\s*:\s*)+/i, '') || '(sans objet)';
+}
+
+function conversationSenders(senders) {
+  const me = state.me.trim().toLowerCase();
+  const names = senders.map(({ name, email }) => email && email.trim().toLowerCase() === me
+    ? 'moi' : name.trim().split(/\s+/)[0]);
+  return names.length > 3 ? [names[0], '…', names.at(-1)].join(', ') : names.join(', ');
+}
+
+function rowAttachmentChips(files) {
+  if (!files.length) return '';
+  return `<div class="row__attachments">${files.map((file) => `<a class="row__attachment"
+    href="/api/emails/${file.emailId}/attachments/${file.id}" download title="${escapeHTML(file.name)}">
+      ${/\.pdf$/i.test(file.name)
+        ? '<span class="row__pdf" aria-hidden="true">PDF</span>'
+        : '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-paperclip"/></svg>'}
+      <span class="row__filename">${escapeHTML(file.name)}</span>
+    </a>`).join('')}</div>`;
+}
+
+function mailboxRows(emails) {
+  if (selMode) return emails;
+  const seen = new Set();
+  return emails.filter((email) => {
+    const id = email.conversation?.id;
+    if (!id) return true;
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
 }
 
 function escapeHTML(str) {
@@ -413,7 +464,7 @@ function renderSearch() {
     </button></li>`
   ).join('')}</ul>` : '';
   listEl.innerHTML = suggestions + (matches.length
-    ? `<h2 class="search-results-title">${submitted ? 'Résultats' : 'Résultats rapides'}</h2>${matches.map(rowHTML).join('')}`
+    ? `<h2 class="search-results-title">${submitted ? 'Résultats' : 'Résultats rapides'}</h2>${mailboxRows(matches).map(rowHTML).join('')}`
     : '<div class="empty"><strong>Aucun résultat</strong>Essaie un autre mot-clé ou ajuste les filtres.</div>');
 }
 
@@ -432,7 +483,7 @@ function renderFolder() {
     for (const label of groups.keys()) bundled.add(label);
     bundles = [...groups.entries()].map(([label, items]) => bundleHTML(label, items)).join('');
   }
-  const visible = bundled.size ? emails.filter((m) => !bundled.has(m.label)) : emails;
+  const visible = mailboxRows(bundled.size ? emails.filter((m) => !bundled.has(m.label)) : emails);
 
   if (!visible.length && !bundles) {
     const [title, sub] = state.title ? ['Aucun message', 'Les messages associés à ce libellé apparaîtront ici.']
@@ -511,24 +562,51 @@ function navigate(view, title = null) {
   return load();
 }
 
-async function openEmail(id) {
+let readRequest = 0;
+
+function renderReadThread() {
+  const current = state.current;
+  const thread = state.thread.sort((a, b) => a.scheduled_at.localeCompare(b.scheduled_at) || a.id - b.id);
+  const index = thread.findIndex((email) => email.id === current.id);
+  const root = thread.find((email) => email.id === (current.thread_id ?? current.id)) || thread[0];
+  $('#readSubject').textContent = thread.length > 1 ? threadSubject(root.subject) : current.subject || '(sans objet)';
+  function summary(email) {
+    return `<button class="thread-card" type="button" data-thread-email="${email.id}" aria-expanded="false">
+      ${avatarHTML(email.avatar, 'avatar thread-card__avatar')}
+      <span class="thread-card__content">
+        <span class="thread-card__heading">
+          <strong>${escapeHTML(email.sender_name)}</strong>
+          ${email.has_attachments ? '<svg viewBox="0 0 24 24" aria-label="Pièce jointe"><use href="#icon-paperclip"/></svg>' : ''}
+          <span class="thread-card__date" title="${escapeHTML(longDate(email.scheduled_at))}">${escapeHTML(shortDate(email.scheduled_at))}</span>
+        </span>
+        <span class="thread-card__preview">${escapeHTML(previewOf(email) || email.subject)}</span>
+      </span>
+    </button>`;
+  }
+  $('#readThreadEarlier').innerHTML = thread.slice(0, index).map(summary).join('');
+  $('#readThreadLater').innerHTML = thread.slice(index + 1).map(summary).join('');
+}
+
+async function openEmail(id, { fromThread = false } = {}) {
+  const request = ++readRequest;
   const data = await api(`/api/emails/${id}`);
+  if (request !== readRequest) return;
   const email = data.email;
   state.current = email;
+  state.thread = data.thread?.length ? data.thread : [email];
   state.counts = data.counts;
 
   applyAvatar($('#readAvatar'), email.avatar);
   $('#readAvatar').dataset.contactId = (email.avatar && email.avatar.contactId) || '';
 
-  $('#readSubject').textContent = email.subject || '(sans objet)';
+  renderReadThread();
   $('#readSender').textContent = email.sender_name;
   $('#readSender').title = email.sender_email || '';
   $('#readTo').textContent =
     email.recipient && email.recipient.toLowerCase() !== state.me.toLowerCase()
       ? email.recipient
       : 'moi';
-  $('#readDate').textContent = shortDate(email.scheduled_at);
-  $('#readDate').title = longDate(email.scheduled_at);
+  updateReadDate(email.scheduled_at);
   $('#readBody').textContent = email.body || '';
   renderReadAttachments(email);
   $('#readLabel').textContent = email.label || 'Boîte de réception';
@@ -539,11 +617,17 @@ async function openEmail(id) {
   star.innerHTML = email.is_starred ? STAR_FILLED : STAR_OUTLINE;
 
   $('#readPanel').classList.add('is-open');
-  $('#readPanel').querySelector('.read__scroll').scrollTop = 0;
+  if (fromThread) {
+    $('#readMessage').focus({ preventScroll: true });
+    $('#readMessage').scrollIntoView({ block: 'nearest' });
+  } else {
+    $('#readPanel').querySelector('.read__scroll').scrollTop = 0;
+  }
   render();
 }
 
 function closeRead() {
+  readRequest++;
   const options = $('#readOptions');
   if (options.matches(':popover-open')) options.hidePopover();
   $('#readPanel').classList.remove('is-open');
@@ -572,7 +656,14 @@ async function patchCurrent(payload) {
     method: 'PATCH',
     body: JSON.stringify(payload),
   });
-  if (state.current?.id === id) Object.assign(state.current, email);
+  if (state.current?.id === id) {
+    Object.assign(state.current, email);
+    if ('scheduled_at' in payload) {
+      state.thread = state.thread.map((message) => message.id === id ? { ...message, scheduled_at: email.scheduled_at } : message);
+      updateReadDate(email.scheduled_at);
+      renderReadThread();
+    }
+  }
   await load();
 }
 
@@ -586,7 +677,8 @@ const readActionSubmit = $('#readActionSubmit');
 const READ_ACTIONS = {
   move: { title: 'Déplacer vers', field: 'Dossier', submit: 'Déplacer' },
   label: { title: 'Ajouter un libellé', field: 'Libellé', submit: 'Appliquer' },
-  snooze: { title: 'Mettre en attente', submit: 'Mettre en attente' },
+  date: { title: 'Modifier la date et l’heure', field: 'Date et heure du message', submit: 'Enregistrer' },
+  snooze: { title: 'Mettre en attente', field: 'Replacer dans la boîte de réception le', submit: 'Mettre en attente' },
 };
 
 const MAIL_FOLDERS = [
@@ -597,14 +689,15 @@ const MAIL_FOLDERS = [
 
 function openReadAction(action) {
   const { title, field, submit } = READ_ACTIONS[action];
-  const snooze = action === 'snooze';
+  const usesDate = action === 'date' || action === 'snooze';
   readAction.dataset.action = action;
   $('#readActionTitle').textContent = title;
   readActionSubmit.textContent = submit;
-  $('#readActionChoiceLabel').textContent = field || '';
-  $('#readActionChoiceField').hidden = readActionChoice.disabled = snooze;
-  $('#readActionDateField').hidden = readActionDate.disabled = !snooze;
-  readActionDate.value = '';
+  $('#readActionChoiceLabel').textContent = usesDate ? '' : field;
+  $('#readActionDateLabel').textContent = usesDate ? field : '';
+  $('#readActionChoiceField').hidden = readActionChoice.disabled = usesDate;
+  $('#readActionDateField').hidden = readActionDate.disabled = !usesDate;
+  readActionDate.value = action === 'date' ? dateInputValue(state.current.scheduled_at) : '';
   readActionDate.setCustomValidity('');
   readActionError.hidden = true;
   if (action === 'move') {
@@ -617,7 +710,7 @@ function openReadAction(action) {
     readActionChoice.value = state.current.label;
   }
   readAction.showModal();
-  (snooze ? readActionDate : readActionChoice).focus();
+  (usesDate ? readActionDate : readActionChoice).focus();
 }
 
 readOptions.addEventListener('click', (e) => {
@@ -641,14 +734,25 @@ $('#readActionForm').addEventListener('submit', async (e) => {
   const choice = readActionChoice.value;
   let payload = { folder: choice };
   if (action === 'label') payload = { label: choice };
-  if (action === 'snooze') {
+  if (action === 'date' || action === 'snooze') {
     const date = new Date(readActionDate.value);
-    if (!(date.getTime() > Date.now())) {
-      readActionDate.setCustomValidity('Choisissez une date et une heure futures.');
+    const now = Date.now();
+    const future = date.getTime() > now;
+    if (Number.isNaN(date.getTime()) || (action === 'snooze' && !future)) {
+      readActionDate.setCustomValidity(action === 'snooze'
+        ? 'Choisissez une date et une heure futures.'
+        : 'Choisissez une date et une heure valides.');
       readActionDate.reportValidity();
       return;
     }
-    payload = { folder: 'inbox', scheduled_at: date.toISOString(), is_snoozed: true };
+    if (action === 'date' && readActionDate.value === dateInputValue(state.current.scheduled_at)) {
+      readAction.close();
+      return;
+    }
+    const staysSnoozed = future && state.current.is_snoozed && Date.parse(state.current.scheduled_at) > now;
+    payload = action === 'snooze'
+      ? { folder: 'inbox', scheduled_at: date.toISOString(), is_snoozed: true }
+      : { scheduled_at: date.toISOString(), is_snoozed: Boolean(staysSnoozed) };
   }
   readActionSubmit.disabled = $('#readActionCancel').disabled = true;
   readActionError.hidden = true;
@@ -658,6 +762,8 @@ $('#readActionForm').addEventListener('submit', async (e) => {
     if (action === 'label') {
       $('#readLabel').textContent = state.current.label;
       toast('Libellé mis à jour');
+    } else if (action === 'date') {
+      toast('Date et heure mises à jour');
     } else {
       closeRead();
       toast(action === 'snooze' ? 'Message mis en attente' : 'Message déplacé');
@@ -947,6 +1053,7 @@ const MAX_ATTACHMENTS = 10;
 const ATTACHMENT_DOWNLOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>';
 const ATTACHMENT_REMOVE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>';
 let draftAttachments = [];
+let draftReplyTo = null;
 
 function attachmentText(file) {
   const [size, unit] = file.size < 1024
@@ -1118,6 +1225,7 @@ function openCompose(prefill = {}) {
   $('#fTemplate').value = '';
   $('#fDate').value = '';
   draftAttachments = [...(prefill.attachments || [])];
+  draftReplyTo = prefill.replyTo ?? null;
   showComposeSender(false);
   showComposeSetting(null);
   updateComposeSender();
@@ -1139,6 +1247,7 @@ function closeCompose() {
   compose.classList.remove('is-open');
   $('#composeSuggestions').hidden = true;
   draftAttachments = [];
+  draftReplyTo = null;
 }
 
 function updateSendLabel() {
@@ -1162,6 +1271,7 @@ async function submitCompose() {
   const body = $('#fBody').value;
   const label = $('#fLabel').value;
   const when = $('#fDate').value;
+  const replyTo = draftReplyTo;
 
   if (!sender || !subject) {
     toast('Il manque l’expéditeur ou l’objet');
@@ -1193,6 +1303,7 @@ async function submitCompose() {
         body,
         label,
         scheduled_at: iso.toISOString(),
+        reply_to: replyTo ?? undefined,
         attachments,
       }),
     });
@@ -1339,6 +1450,7 @@ listEl.addEventListener('contextmenu', (e) => {
 });
 
 listEl.addEventListener('click', async (e) => {
+  if (e.target.closest('.row__attachment')) return;
   const suggestion = e.target.closest('[data-search-address]');
   if (suggestion && state.search && !selMode) {
     $('#search').value = suggestion.dataset.searchAddress;
@@ -1376,6 +1488,11 @@ $('#btnBack').addEventListener('click', async () => {
   await load();
 });
 
+$('#readPanel').addEventListener('click', (event) => {
+  const message = event.target.closest('[data-thread-email]');
+  if (message) openEmail(message.dataset.threadEmail, { fromThread: true }).catch((err) => toast(err.message));
+});
+
 $('#readStar').addEventListener('click', async () => {
   if (state.current) await toggleStar(state.current.id);
 });
@@ -1398,15 +1515,19 @@ $('#btnUnread').addEventListener('click', async () => {
   toast('Marqué comme non lu');
 });
 
-$('#btnReply').addEventListener('click', () => {
+function replyCurrent() {
   const m = state.current;
   if (!m) return;
   openCompose({
     recipient: m.sender_email || state.me,
     subject: /^re\s*:/i.test(m.subject) ? m.subject : `Re: ${m.subject}`,
     label: m.label,
+    replyTo: m.id,
   });
-});
+}
+
+$('#btnReply').addEventListener('click', replyCurrent);
+$('#btnReplyFromMessage').addEventListener('click', replyCurrent);
 
 $('#btnForward').addEventListener('click', () => {
   const m = state.current;
