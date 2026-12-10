@@ -234,7 +234,8 @@ function badgeCounts() {
          SUM(CASE WHEN folder='inbox' AND scheduled_at <= ? THEN 1 ELSE 0 END) AS total,
          SUM(CASE WHEN folder='inbox' AND scheduled_at >  ? THEN 1 ELSE 0 END) AS scheduled,
          SUM(CASE WHEN is_starred = 1 AND folder != 'trash' THEN 1 ELSE 0 END)    AS starred,
-         SUM(CASE WHEN folder='trash' THEN 1 ELSE 0 END)                          AS trash
+         SUM(CASE WHEN folder='trash' THEN 1 ELSE 0 END)                          AS trash,
+         SUM(CASE WHEN folder='archive' THEN 1 ELSE 0 END)                        AS archive
        FROM emails`
     )
     .get(nowISO(), nowISO(), nowISO());
@@ -244,6 +245,7 @@ function badgeCounts() {
     scheduled: row.scheduled || 0,
     starred: row.starred || 0,
     trash: row.trash || 0,
+    archive: row.archive || 0,
   };
 }
 
@@ -267,6 +269,10 @@ function listEmails(view) {
     case 'trash':
       return db
         .prepare(`SELECT * FROM emails WHERE folder = 'trash' ORDER BY scheduled_at DESC`)
+        .all();
+    case 'archive':
+      return db
+        .prepare(`SELECT * FROM emails WHERE folder = 'archive' ORDER BY scheduled_at DESC`)
         .all();
     case 'all':
       return db.prepare(`SELECT * FROM emails ORDER BY scheduled_at DESC`).all();
@@ -665,7 +671,7 @@ const server = http.createServer(async (req, res) => {
       }
       if ('folder' in patch) {
         sets.push('folder = ?');
-        values.push(patch.folder === 'trash' ? 'trash' : 'inbox');
+        values.push(['inbox', 'trash', 'archive'].includes(patch.folder) ? patch.folder : 'inbox');
       }
       if (!sets.length) return json(res, 400, { error: 'rien à mettre à jour' });
       const stmt = db.prepare(`UPDATE emails SET ${sets.join(', ')} WHERE id = ?`);
@@ -729,7 +735,7 @@ const server = http.createServer(async (req, res) => {
           values.push(b.is_starred ? 1 : 0);
         }
         if ('folder' in b) {
-          const folder = ['inbox', 'trash'].includes(b.folder) ? b.folder : 'inbox';
+          const folder = ['inbox', 'trash', 'archive'].includes(b.folder) ? b.folder : 'inbox';
           sets.push('folder = ?');
           values.push(folder);
         }

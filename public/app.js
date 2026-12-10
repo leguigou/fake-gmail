@@ -234,6 +234,7 @@ const EMPTY = {
   scheduled: ['Aucun message planifié', 'Choisissez une date future dans le formulaire pour le voir ici.'],
   starred: ['Aucun message suivi', 'Touchez l’étoile d’un message pour le garder sous la main.'],
   trash: ['La corbeille est vide', 'Les messages supprimés apparaîtront ici.'],
+  archive: ['Aucun message archivé', 'Les messages archivés sortent de la boîte de réception.'],
 };
 
 const VIEW_TITLES = {
@@ -241,6 +242,7 @@ const VIEW_TITLES = {
   scheduled: 'Planifiés',
   starred: 'Messages suivis',
   trash: 'Corbeille',
+  archive: 'Archives',
   all: 'Tous les messages',
 };
 
@@ -731,18 +733,18 @@ function updateSelBar() {
   $('#selAllRow').classList.toggle('is-on', total > 0 && sel.size >= total);
 }
 
-async function applySel(read) {
+async function applySel(patch, label) {
   const ids = [...sel].map(Number);
   if (!ids.length) return;
   try {
     const res = await api('/api/emails/bulk', {
       method: 'POST',
-      body: JSON.stringify({ ids, patch: { is_read: read } }),
+      body: JSON.stringify({ ids, patch }),
     });
     const n = res.updated || ids.length;
     exitSelection();
     await load(state.view);
-    toast(read ? `${n} message(s) marqué(s) comme lu` : `${n} message(s) marqué(s) comme non lu`);
+    toast(`${n} message(s) ${label}`);
   } catch (err) {
     toast(err.message);
   }
@@ -891,8 +893,10 @@ $('#fDate').addEventListener('input', updateSendLabel);
 
 /* sélection */
 $('#selClose').addEventListener('click', exitSelection);
-$('#selRead').addEventListener('click', () => applySel(true));
-$('#selUnread').addEventListener('click', () => applySel(false));
+$('#selRead').addEventListener('click', () => applySel({ is_read: true }, 'marqué(s) comme lu'));
+$('#selUnread').addEventListener('click', () => applySel({ is_read: false }, 'marqué(s) comme non lu'));
+$('#selArchive').addEventListener('click', () => applySel({ folder: 'archive' }, 'archivé(s)'));
+$('#selDelete').addEventListener('click', () => applySel({ folder: 'trash' }, 'supprimé(s)'));
 $('#selAll').addEventListener('click', () => {
   if (sel.size >= state.emails.length) {
     sel.clear();

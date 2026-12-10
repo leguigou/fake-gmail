@@ -42,11 +42,17 @@
     </button>
     <span class="selbar__count" id="selCount">0</span>
     <div class="spacer"></div>
+    <button class="iconbtn" id="selArchive" title="Archiver" aria-label="Archiver">
+      <svg viewBox="0 0 24 24"><path d="M20.54 5.23l-1.39-1.68A2 2 0 0 0 17.5 3h-11c-.47 0-.88.21-1.16.55L3.46 5.23A1.99 1.99 0 0 0 3 6.5V19a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6.5c0-.48-.17-.93-.46-1.27ZM12 17.5 6.5 12H10v-2h4v2h3.5L12 17.5ZM5.12 5l.81-1h12l.94 1H5.12Z"/></svg>
+    </button>
+    <button class="iconbtn" id="selDelete" title="Supprimer" aria-label="Supprimer">
+      <svg viewBox="0 0 24 24"><path d="M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12ZM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4Z"/></svg>
+    </button>
     <button class="iconbtn" id="selRead" title="Marquer comme lu" aria-label="Marquer comme lu">
       <svg viewBox="0 0 24 24"><path d="M21 8.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8.4l9-5.2 9 5.2ZM5 10.3V19h14v-8.7l-7 4-7-4Z"/></svg>
     </button>
     <button class="iconbtn" id="selUnread" title="Marquer comme non lu" aria-label="Marquer comme non lu">
-      <svg viewBox="0 0 24 24"><path d="M20 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2Zm0 4-8 5-8-5V6l8 5 8-5v2Z"/></svg>
+      <svg viewBox="0 0 24 24"><path d="M20 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2Zm0 14H4V8l8 5 8-5v10Z"/></svg>
     </button>
   </div>
 
@@ -70,7 +76,7 @@
       <span class="bottomnav__badge" id="navBadge" hidden>0</span>
     </button>
     <button class="bottomnav__btn" aria-label="Meet">
-      <svg viewBox="0 0 24 24"><path d="M17 10.5V7a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3.5l4 4v-11l-4 4Zm-2 .5v6H5V7h10v4Z"/></svg>
+      <svg class="icon-videocam" viewBox="0 0 56 46"><rect x="2.5" y="2.5" width="32" height="41" rx="7"/><circle cx="11.5" cy="32" r="4" fill="currentColor" stroke="none"/><path d="M37 14 48 6.8Q52 4.4 54.5 8v30q-2.5 3.6-6.5 1.2L37 32"/></svg>
     </button>
   </nav>
 
@@ -92,6 +98,10 @@
     <button class="navitem" data-drawer="scheduled">
       <svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16Zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67V7Z"/></svg>
       Planifiés <span class="navitem__count" data-count="scheduled"></span>
+    </button>
+    <button class="navitem" data-drawer="archive">
+      <svg viewBox="0 0 24 24"><path d="M20.54 5.23l-1.39-1.68A2 2 0 0 0 17.5 3h-11c-.47 0-.88.21-1.16.55L3.46 5.23A1.99 1.99 0 0 0 3 6.5V19a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6.5c0-.48-.17-.93-.46-1.27ZM12 17.5 6.5 12H10v-2h4v2h3.5L12 17.5ZM5.12 5l.81-1h12l.94 1H5.12Z"/></svg>
+      Archives <span class="navitem__count" data-count="archive"></span>
     </button>
     <button class="navitem" data-drawer="trash">
       <svg viewBox="0 0 24 24"><path d="M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12ZM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4Z"/></svg>
