@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const crypto = require('node:crypto');
+const { BlockList, isIP } = require('node:net');
 
 try {
   process.loadEnvFile(path.join(__dirname, '.env'));
@@ -24,6 +25,17 @@ const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const MAX_FILE_BYTES = 10 * 1024 ** 2;
 const MAX_ATTACHMENT_BYTES = 20 * 1024 ** 2;
 const MAX_ATTACHMENTS = 10;
+const trustedProxies = new BlockList();
+for (const entry of (process.env.ACCESS_TRUSTED_PROXIES || '').split(',').map((value) => value.trim()).filter(Boolean)) {
+  const [address, prefix, extra] = entry.split('/');
+  const family = isIP(address);
+  if (!family || extra !== undefined || (prefix !== undefined && !/^\d{1,3}$/.test(prefix))) {
+    throw new Error('ACCESS_TRUSTED_PROXIES doit contenir des adresses IP ou des plages CIDR.');
+  }
+  const type = family === 4 ? 'ipv4' : 'ipv6';
+  if (prefix === undefined) trustedProxies.addAddress(address, type);
+  else trustedProxies.addSubnet(address, Number(prefix), type);
+}
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
@@ -59,6 +71,10 @@ db.exec(`
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS access_attempts (
+    ip TEXT PRIMARY KEY,
+    failures INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS contacts (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     name       TEXT    NOT NULL,
@@ -88,9 +104,14 @@ db.exec('CREATE INDEX IF NOT EXISTS idx_emails_thread ON emails (thread_id)');
 
 const ACCESS_COOKIE = 'cinemail_session';
 const ACCESS_SECONDS = 10 * 24 * 60 * 60;
-const PIN_ATTEMPTS = 5;
-const PIN_WINDOW_MS = 15 * 60_000;
-const pinFailures = new Map();
+const PIN_ATTEMPTS = 3;
+const pinFailures = db.prepare('SELECT failures FROM access_attempts WHERE ip = ?');
+const addPinFailure = db.prepare(`
+  INSERT INTO access_attempts (ip, failures) VALUES (?, 1)
+  ON CONFLICT(ip) DO UPDATE SET failures = MIN(access_attempts.failures + 1, ?)
+  RETURNING failures
+`);
+const clearPinFailures = db.prepare('DELETE FROM access_attempts WHERE ip = ? AND failures < ?');
 const pinDigest = crypto.createHash('sha256').update(ACCESS_PIN).digest();
 db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('access.secret', ?)")
   .run(crypto.randomBytes(32).toString('hex'));
@@ -301,6 +322,39 @@ const nowISO = () => new Date().toISOString();
 
 /* ---------------------------------------------------------------- access */
 
+function canonicalIp(address) {
+  const family = isIP(address);
+  if (family !== 6) return family === 4 ? address : null;
+  const ip = new URL(`http://[${address.split('%', 1)[0]}]/`).hostname.slice(1, -1);
+  const mapped = /^::ffff:([a-f0-9]+):([a-f0-9]+)$/.exec(ip);
+  if (!mapped) return ip;
+  return mapped.slice(1).flatMap((part) => {
+    const value = Number.parseInt(part, 16);
+    return [value >> 8, value & 255];
+  }).join('.');
+}
+
+function requestIp(req) {
+  let ip = canonicalIp(req.socket.remoteAddress || '');
+  const forwarded = (req.headers['x-forwarded-for'] || '').split(',');
+  // Walk from the socket towards the client, stopping at the first untrusted hop.
+  while (ip && trustedProxies.check(ip, isIP(ip) === 4 ? 'ipv4' : 'ipv6')) {
+    ip = canonicalIp((forwarded.pop() || '').trim());
+  }
+  return ip;
+}
+
+function isIpBlocked(ip) {
+  return (pinFailures.get(ip)?.failures ?? 0) >= PIN_ATTEMPTS;
+}
+
+function blockedResponse(res) {
+  return json(res, 403, {
+    blocked: true,
+    error: 'Cette adresse IP est définitivement bloquée après trois codes PIN incorrects.',
+  });
+}
+
 function signSession(value) {
   return crypto.createHmac('sha256', accessSecret).update(pinDigest).update(value).digest('base64url');
 }
@@ -316,24 +370,28 @@ function sessionExpiry(req) {
   return crypto.timingSafeEqual(Buffer.from(match[3]), Buffer.from(expected)) ? expiry : 0;
 }
 
-function login(req, res, body) {
-  const peer = req.socket.remoteAddress || '';
-  const now = Date.now();
-  const previous = pinFailures.get(peer);
-  const failures = previous?.until > now ? previous : { count: 0, until: now + PIN_WINDOW_MS };
-  if (failures.count >= PIN_ATTEMPTS) {
-    res.setHeader('retry-after', String(Math.ceil((failures.until - now) / 1000)));
-    return json(res, 429, { error: 'Trop de tentatives. Réessaie dans quelques minutes.' });
+function login(req, res, ip, body) {
+  if (isIpBlocked(ip)) return blockedResponse(res);
+  if (typeof body?.pin !== 'string' || !/^\d{4,8}$/.test(body.pin)) {
+    return json(res, 400, { error: 'Le code PIN doit contenir de 4 à 8 chiffres.' });
   }
-  const code = typeof body?.pin === 'string' ? body.pin : '';
-  const provided = crypto.createHash('sha256').update(code).digest();
+  const provided = crypto.createHash('sha256').update(body.pin).digest();
   if (!crypto.timingSafeEqual(provided, pinDigest)) {
-    failures.count++;
-    pinFailures.set(peer, failures);
-    return json(res, 401, { error: 'Code PIN incorrect.' });
+    const { failures } = addPinFailure.get(ip, PIN_ATTEMPTS);
+    if (failures >= PIN_ATTEMPTS) {
+      for (const [client, clientIp] of deliveryClients) {
+        if (clientIp === ip) client.end();
+      }
+      return blockedResponse(res);
+    }
+    const remaining = PIN_ATTEMPTS - failures;
+    return json(res, 401, {
+      error: `Code PIN incorrect. ${remaining === 1 ? 'Dernière tentative avant blocage définitif.' : 'Il reste deux tentatives.'}`,
+    });
   }
-  pinFailures.delete(peer);
-  const expires = now + ACCESS_SECONDS * 1000;
+  clearPinFailures.run(ip, PIN_ATTEMPTS);
+  if (isIpBlocked(ip)) return blockedResponse(res);
+  const expires = Date.now() + ACCESS_SECONDS * 1000;
   const session = `${expires}.${crypto.randomBytes(18).toString('base64url')}`;
   const secure = process.env.NODE_ENV === 'production' || req.socket.encrypted
     || req.headers['x-forwarded-proto'] === 'https';
@@ -344,13 +402,6 @@ function login(req, res, body) {
   ].join('; '));
   return json(res, 200, { ok: true });
 }
-
-setInterval(() => {
-  const now = Date.now();
-  for (const [peer, attempts] of pinFailures) {
-    if (attempts.until <= now) pinFailures.delete(peer);
-  }
-}, PIN_WINDOW_MS).unref();
 
 const clean = (v, max = 500) => String(v ?? '').slice(0, max);
 
@@ -465,6 +516,7 @@ function withConversationSummaries(emails, now) {
     WITH selected(id) AS (SELECT value FROM json_each(:ids)),
          threads(id) AS (SELECT value FROM json_each(:anchors))
     SELECT e.id, e.thread_id, e.sender_name, e.sender_email, e.folder, e.is_read, e.scheduled_at,
+           (SELECT count(*) FROM attachments WHERE email_id = e.id) AS attachment_count,
            (SELECT json_group_array(json_object('id', id, 'name', name))
             FROM (SELECT id, name FROM attachments WHERE email_id = e.id ORDER BY id LIMIT 2)) AS files
     FROM emails e
@@ -474,9 +526,12 @@ function withConversationSummaries(emails, now) {
   `).all({ ':ids': JSON.stringify(ids), ':anchors': JSON.stringify(anchors), ':now': now });
   for (const row of rows) {
     const id = threadKey(row, now);
-    if (!groups.has(id)) groups.set(id, { id, count: 0, unread: false, senders: new Map(), attachments: [] });
+    if (!groups.has(id)) {
+      groups.set(id, { id, count: 0, unread: false, senders: new Map(), attachments: [], attachmentCount: 0 });
+    }
     const group = groups.get(id);
     group.count++;
+    group.attachmentCount += row.attachment_count;
     group.unread ||= !row.is_read;
     const senderKey = (row.sender_email || row.sender_name).trim().toLowerCase();
     if (!group.senders.has(senderKey)) group.senders.set(senderKey, { name: row.sender_name, email: row.sender_email });
@@ -492,7 +547,7 @@ function withConversationSummaries(emails, now) {
   });
 }
 
-const deliveryClients = new Set();
+const deliveryClients = new Map();
 const nextDelivery = db.prepare(
   "SELECT scheduled_at FROM emails WHERE scheduled_at > ? AND folder != 'trash' ORDER BY scheduled_at LIMIT 1"
 );
@@ -512,7 +567,7 @@ function scheduleDelivery() {
   deliveryAt = Date.parse(next.scheduled_at);
   deliveryTimer = setTimeout(() => {
     if (Date.now() >= deliveryAt) {
-      for (const client of deliveryClients) client.write('event: delivery\ndata: {}\n\n');
+      for (const client of deliveryClients.keys()) client.write('event: delivery\ndata: {}\n\n');
     }
     deliveryAt = Infinity;
     scheduleDelivery();
@@ -520,7 +575,7 @@ function scheduleDelivery() {
 }
 
 setInterval(() => {
-  for (const client of deliveryClients) client.write(': heartbeat\n\n');
+  for (const client of deliveryClients.keys()) client.write(': heartbeat\n\n');
 }, 15_000).unref();
 
 function getEmail(id) {
@@ -781,23 +836,31 @@ const server = http.createServer(async (req, res) => {
       return json(res, 403, { error: 'Origine de la requête non autorisée.' });
     }
 
-    const expiry = sessionExpiry(req);
     const isPageRequest = req.method === 'GET' || req.method === 'HEAD';
     const redirect = (location) => res.writeHead(303, { location, 'cache-control': 'no-store' }).end();
+    if (isPageRequest && PUBLIC_ASSETS.has(p)) return serveStatic(req, res, p);
+    const ip = requestIp(req);
+    if (!ip) return json(res, 503, { error: 'Impossible d’identifier l’adresse IP de connexion.' });
+    const blocked = isIpBlocked(ip);
+    const expiry = blocked ? 0 : sessionExpiry(req);
+    if ((p === '/acces' || p === '/access.html') && isPageRequest) {
+      return expiry ? redirect('/') : serveStatic(req, res, '/access.html');
+    }
+    if (blocked) {
+      if (p.startsWith('/api/') || p.startsWith('/media/') || !isPageRequest) return blockedResponse(res);
+      return redirect('/acces');
+    }
     if (p === '/api/access') {
       if (req.method === 'GET') return json(res, 200, { digits: ACCESS_PIN.length, authenticated: Boolean(expiry) });
       if (req.method === 'POST') {
         if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
           return json(res, 415, { error: 'La requête doit être au format JSON.' });
         }
-        return login(req, res, await readBody(req, 256));
+        return login(req, res, ip, await readBody(req, 256));
       }
       return json(res, 405, { error: 'Méthode non autorisée.' });
     }
-    if ((p === '/acces' || p === '/access.html') && isPageRequest) {
-      return expiry ? redirect('/') : serveStatic(req, res, '/access.html');
-    }
-    if (!expiry && !(isPageRequest && PUBLIC_ASSETS.has(p))) {
+    if (!expiry) {
       if (p.startsWith('/api/') || p.startsWith('/media/') || !isPageRequest) {
         return json(res, 401, { error: 'Code PIN requis.' });
       }
@@ -810,7 +873,7 @@ const server = http.createServer(async (req, res) => {
         'cache-control': 'no-store, no-transform',
         'x-accel-buffering': 'no',
       });
-      deliveryClients.add(res);
+      deliveryClients.set(res, ip);
       const sessionTimer = setTimeout(() => res.end(), Math.max(0, expiry - Date.now()));
       res.on('close', () => {
         clearTimeout(sessionTimer);

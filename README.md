@@ -19,6 +19,8 @@ de réception : ils restent dans **Planifiés** jusqu'à l'heure prévue.
 Copie `.env.example` dans `.env` et renseigne `ACCESS_PIN` avec un code de 4 à 8 chiffres.
 Ouvre l’application et saisis ce code. La session dure 10 jours à compter de la connexion.
 Redémarre le serveur après un changement de code pour l’appliquer et invalider les sessions précédentes.
+Après trois codes PIN incorrects consécutifs, l’adresse IP perd définitivement l’accès à la
+boîte, y compris avec une session ouverte. Les erreurs et les blocages sont enregistrés en SQLite.
 
 ```bash
 PORT=3000 DATA_DIR=./data node server.js
@@ -56,6 +58,11 @@ Table `emails` :
 
 Renseigne `ACCESS_PIN` dans les variables du projet Dokploy ou dans le fichier `.env` à côté de `docker-compose.yml`.
 Le cookie de production utilise HTTPS.
+
+Sur Dokploy, renseigne aussi `ACCESS_TRUSTED_PROXIES` avec l’adresse interne de Traefik
+ou une plage CIDR réservée aux proxys de confiance. Sépare plusieurs adresses ou plages
+par des virgules. Cela permet d’appliquer le blocage à l’adresse du visiteur transmise
+par le proxy. Lors d’un accès direct, laisse cette variable vide.
 
 ```bash
 docker compose up -d --build

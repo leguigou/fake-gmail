@@ -57,6 +57,7 @@ form.addEventListener('submit', async (event) => {
       return;
     }
     const data = await response.json();
+    if (data.blocked) length = 0;
     status.textContent = data.error || 'Impossible de vérifier le code PIN.';
   } catch {
     status.textContent = 'Connexion indisponible. Réessaie.';
@@ -70,8 +71,12 @@ form.addEventListener('submit', async (event) => {
 async function initialise() {
   try {
     const response = await fetch('/api/access');
+    const { digits, authenticated, blocked, error } = await response.json();
+    if (blocked) {
+      status.textContent = error;
+      return;
+    }
     if (!response.ok) throw new Error();
-    const { digits, authenticated } = await response.json();
     if (authenticated) {
       window.location.replace('/');
       return;
