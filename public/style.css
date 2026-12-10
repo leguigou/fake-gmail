@@ -213,7 +213,7 @@ button { cursor: pointer; }
   color: var(--star);
   display: grid; place-items: center;
 }
-.row__star svg { width: 26px; height: 26px; fill: currentColor; }
+.row__star svg { width: 25px; height: 25px; fill: currentColor; }
 .row__star.is-on { color: var(--star-on); }
 
 .empty {
