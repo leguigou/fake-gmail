@@ -537,9 +537,14 @@ button { cursor: pointer; }
   flex-direction: column;
   overflow-y: auto;
   overscroll-behavior: contain;
+  touch-action: pan-y pinch-zoom;
   padding-bottom: max(20px, env(safe-area-inset-bottom));
 }
-.app.is-drawer-open .drawer { transform: none; }
+.app.is-drawer-open .drawer { transform: translateX(var(--drawer-offset, 0px)); }
+.drawer.is-dragging { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .drawer, .scrim { transition: none; }
+}
 .drawer > nav { flex: 0 0 auto; }
 
 .drawer__head {
