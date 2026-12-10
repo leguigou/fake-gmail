@@ -12,6 +12,7 @@ const state = {
   title: null,
   emails: [],
   counts: { inbox: 0, total: 0, scheduled: 0, starred: 0, trash: 0 },
+  labelCounts: [],
   current: null,
   query: '',
   me: 'camille@atelier-lumiere.fr',
@@ -198,6 +199,7 @@ function applyAvatar(el, avatar) {
 function rowHTML(email) {
   const unread = !email.is_read;
   const dateIso = email.scheduled_at;
+  const pending = state.view === 'scheduled' || state.view === 'snoozed';
   return `
     <div class="row ${unread ? 'is-unread' : ''} ${sel.has(String(email.id)) ? 'is-selected' : ''}" data-id="${email.id}">
       ${avatarHTML(email.avatar, 'row__avatar')}
@@ -212,9 +214,9 @@ function rowHTML(email) {
       </div>
       <div class="row__meta">
         <div class="row__dateline">
-          <span class="row__date">${shortDate(dateIso, state.view === 'scheduled')}</span>
+          <span class="row__date">${shortDate(dateIso, pending)}</span>
           ${
-            state.view === 'scheduled'
+            pending
               ? '<svg class="row__clock" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-clock"/></svg>'
               : `<span class="row__dot ${unread ? '' : 'row__dot--off'}"></span>`
           }
@@ -233,6 +235,7 @@ function escapeHTML(str) {
 const EMPTY = {
   inbox: ['Boîte de réception vide', 'Créez votre premier message avec « Nouveau message ».'],
   scheduled: ['Aucun message planifié', 'Choisissez une date future dans le formulaire pour le voir ici.'],
+  snoozed: ['Aucun message en attente', 'Les messages mis en attente réapparaissent à la date choisie.'],
   starred: ['Aucun message suivi', 'Touchez l’étoile d’un message pour le garder sous la main.'],
   trash: ['La corbeille est vide', 'Les messages supprimés apparaîtront ici.'],
   archive: ['Aucun message archivé', 'Les messages archivés sortent de la boîte de réception.'],
@@ -242,8 +245,7 @@ const CATEGORIES = {
   Promotions: {
     pill: '#81ca95',
     color: '#1e8e3e',
-    stroke: true,
-    svg: '<path d="M21.41 11.58l-9-9A2 2 0 0 0 11 2H4a2 2 0 0 0-2 2v7c0 .55.22 1.05.59 1.42l9 9c.36.36.86.58 1.41.58s1.05-.22 1.41-.59l7-7c.37-.36.59-.86.59-1.41s-.23-1.06-.59-1.42Z"/><circle cx="7.2" cy="6.4" r="2.1" fill="currentColor" stroke="none"/>',
+    svg: '<use href="#icon-promotions"/>',
   },
   'Réseaux sociaux': {
     pill: '#a8c7fa',
@@ -269,7 +271,7 @@ function bundleHTML(label, items) {
   const badge = unread ? `${unread} nouveau${unread > 1 ? 'x' : ''}` : `${items.length} message${items.length > 1 ? 's' : ''}`;
   return `
     <button class="bundle" data-bundle="${escapeHTML(label)}">
-      <svg class="bundle__icon${cat.stroke ? ' is-stroke' : ''}" viewBox="0 0 24 24" aria-hidden="true" style="color:${cat.color}">${cat.svg}</svg>
+      <svg class="bundle__icon" viewBox="0 0 24 24" aria-hidden="true" style="color:${cat.color}">${cat.svg}</svg>
       <span class="bundle__body">
         <span class="bundle__title">${escapeHTML(label)}</span>
         <span class="bundle__preview">${escapeHTML(last.sender_name)} - ${escapeHTML(last.subject)}</span>
@@ -281,11 +283,37 @@ function bundleHTML(label, items) {
 const VIEW_TITLES = {
   inbox: 'Principale',
   scheduled: 'Planifiés',
+  snoozed: 'En attente',
   starred: 'Messages suivis',
   trash: 'Corbeille',
   archive: 'Archives',
   all: 'Tous les messages',
+  mail: 'Toutes les boîtes',
 };
+
+function formatCount(count) {
+  return count > 99 ? '99+' : count ? String(count) : '';
+}
+
+function renderDrawer() {
+  const labels = new Map(state.labelCounts.map((entry) => [entry.label, entry]));
+  const current = state.title ? `label:${state.title}` : state.view;
+  document.querySelectorAll('#drawer [data-drawer]').forEach((item) => {
+    const active = item.dataset.drawer === current;
+    item.classList.toggle('is-active', active);
+    if (active) item.setAttribute('aria-current', 'true');
+    else item.removeAttribute('aria-current');
+
+    const count = item.querySelector('.navitem__count');
+    if (!count) return;
+    const { category, labelCount, count: view } = count.dataset;
+    const value = category ? labels.get(category)?.inbox_unread
+      : labelCount ? labels.get(labelCount)?.total
+        : state.counts[view];
+    count.textContent = category && value ? `${formatCount(value)} nouv.` : formatCount(value);
+    count.hidden = !value;
+  });
+}
 
 function render() {
   const q = state.query.trim().toLowerCase();
@@ -304,7 +332,7 @@ function render() {
     const groups = new Map();
     for (const m of state.emails) {
       if (!m.label || m.label === 'Boîte de réception') continue;
-      if (!CATEGORIES[m.label]) continue;
+      if (!Object.hasOwn(CATEGORIES, m.label)) continue;
       if (!groups.has(m.label)) groups.set(m.label, []);
       groups.get(m.label).push(m);
     }
@@ -316,7 +344,8 @@ function render() {
   if (!visible.length && !bundles) {
     const [title, sub] = q
       ? ['Aucun résultat', `Rien ne correspond à « ${escapeHTML(state.query)} ».`]
-      : EMPTY[state.view] || EMPTY.inbox;
+      : state.title ? ['Aucun message', 'Les messages associés à ce libellé apparaîtront ici.']
+        : EMPTY[state.view] || EMPTY.inbox;
     listEl.innerHTML = `<div class="empty"><strong>${title}</strong>${sub}</div>`;
   } else {
     listEl.innerHTML = bundles + visible.map(rowHTML).join('');
@@ -324,25 +353,15 @@ function render() {
   if (!visible.length && bundles) listEl.innerHTML = bundles;
 
   const badge = $('#navBadge');
-  if (state.counts.inbox > 0) {
-    badge.hidden = false;
-    badge.textContent = state.counts.inbox > 99 ? '99+' : String(state.counts.inbox);
-  } else {
-    badge.hidden = true;
-  }
-
-  document.querySelectorAll('[data-count]').forEach((el) => {
-    const n = state.counts[el.dataset.count] || 0;
-    el.textContent = n ? String(n) : '';
-  });
+  const unread = state.counts.primary ?? state.counts.inbox;
+  badge.textContent = formatCount(unread);
+  badge.hidden = !unread;
 
   document.querySelectorAll('.tab').forEach((tab) => {
     tab.classList.toggle('is-active', tab.dataset.tab === state.view);
   });
   $('#viewTitle').textContent = state.title || VIEW_TITLES[state.view] || 'Principale';
-  document.querySelectorAll('[data-drawer]').forEach((item) => {
-    item.classList.toggle('is-active', item.dataset.drawer === state.view);
-  });
+  renderDrawer();
 }
 
 /* ---------------------------------------------------------------- data */
@@ -365,17 +384,21 @@ async function load({ refresh = false } = {}) {
   }
   if (request !== stateRequest) return;
 
+  const inboxCategory = title !== 'Achats' && Object.hasOwn(CATEGORIES, title);
   const emails = title && !query
-    ? data.emails.filter((m) => m.label === title && m.folder !== 'trash')
+    ? data.emails.filter((m) => m.label === title && (inboxCategory ? m.folder === 'inbox' : m.folder !== 'trash'))
     : data.emails;
+  const labelCounts = data.labelCounts || [];
   const sameView = loadedView === viewKey;
   const newMail = refresh && sameView && view === 'inbox' && !title && !query
     && emails.some((email) => !state.emails.some((previous) => previous.id === email.id));
   const changed = !sameView || JSON.stringify(data.counts) !== JSON.stringify(state.counts)
+    || JSON.stringify(labelCounts) !== JSON.stringify(state.labelCounts)
     || JSON.stringify(emails) !== JSON.stringify(state.emails);
   loadedView = viewKey;
   state.emails = emails;
   state.counts = data.counts;
+  state.labelCounts = labelCounts;
   if (data.profile && (!refresh || !sameView)) {
     state.profile = data.profile;
     state.me = data.profile.email || state.me;
@@ -530,7 +553,7 @@ $('#readActionForm').addEventListener('submit', async (e) => {
       readActionDate.reportValidity();
       return;
     }
-    payload = { folder: 'inbox', scheduled_at: date.toISOString() };
+    payload = { folder: 'inbox', scheduled_at: date.toISOString(), is_snoozed: true };
   }
   readActionSubmit.disabled = $('#readActionCancel').disabled = true;
   readActionError.hidden = true;
@@ -560,7 +583,7 @@ let editingContact = null;
 let contactQuery = '';
 
 async function openContacts() {
-  app.classList.remove('is-drawer-open');
+  setDrawer(false);
   $('#contactsPanel').classList.add('is-open');
   $('#contactSearch').value = '';
   contactQuery = '';
@@ -1051,9 +1074,20 @@ function cancelPress() {
 
 /* --------------------------------------------------------------- events */
 
-$('#btnMenu').addEventListener('click', () => app.classList.add('is-drawer-open'));
+function setDrawer(open) {
+  const drawer = $('#drawer');
+  const menu = $('#btnMenu');
+  const restoreFocus = drawer.contains(document.activeElement);
+  app.classList.toggle('is-drawer-open', open);
+  menu.setAttribute('aria-expanded', String(open));
+  drawer.inert = !open;
+  if (open) (drawer.querySelector('[aria-current="true"]') || drawer.querySelector('button')).focus();
+  else if (restoreFocus) menu.focus();
+}
+
+$('#btnMenu').addEventListener('click', () => setDrawer(!app.classList.contains('is-drawer-open')));
 $('#scrim').addEventListener('click', () => {
-  app.classList.remove('is-drawer-open');
+  setDrawer(false);
   closeCompose();
 });
 
@@ -1066,7 +1100,7 @@ $('#tabs').addEventListener('click', () => {
 $('#drawer').addEventListener('click', (e) => {
   const item = e.target.closest('[data-drawer]');
   if (!item) return;
-  app.classList.remove('is-drawer-open');
+  setDrawer(false);
   const target = item.dataset.drawer;
   if (target === 'contacts') {
     openContacts();
@@ -1261,7 +1295,7 @@ $('#readAvatar').addEventListener('click', () => {
 /* profil */
 $('#meAvatar').addEventListener('click', openProfile);
 $('#drawerAvatar').addEventListener('click', () => {
-  app.classList.remove('is-drawer-open');
+  setDrawer(false);
   openProfile();
 });
 $('#btnCloseProfile').addEventListener('click', closeProfile);
@@ -1319,7 +1353,7 @@ document.addEventListener('keydown', (e) => {
   if ($('#profileSheet').classList.contains('is-open')) return closeProfile();
   if ($('#compose').classList.contains('is-open')) return closeCompose();
   if ($('#readPanel').classList.contains('is-open')) return closeRead();
-  app.classList.remove('is-drawer-open');
+  setDrawer(false);
 });
 
 /* --------------------------------------------------------------- search */
