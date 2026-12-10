@@ -319,7 +319,10 @@ function listEmails(view, now = nowISO()) {
     case 'mail':
       return db.prepare(`SELECT * FROM emails WHERE scheduled_at <= ? AND folder != 'trash' ORDER BY scheduled_at DESC`).all(now);
     case 'search':
-      return db.prepare(`SELECT * FROM emails WHERE scheduled_at <= ? ORDER BY scheduled_at DESC`).all(now);
+      return db.prepare(`
+        SELECT emails.*, EXISTS(SELECT 1 FROM attachments WHERE email_id = emails.id) AS has_attachments
+        FROM emails WHERE scheduled_at <= ? ORDER BY scheduled_at DESC
+      `).all(now);
     default:
       return db
         .prepare(
