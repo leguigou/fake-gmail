@@ -9,6 +9,7 @@ const AVATAR_COLORS = ['#1a73e8', '#c5221f', '#188038', '#e37400', '#8430ce', '#
 
 const state = {
   view: 'inbox',
+  title: null,
   emails: [],
   counts: { inbox: 0, total: 0, scheduled: 0, starred: 0, trash: 0 },
   current: null,
@@ -346,18 +347,51 @@ function render() {
 
 /* ---------------------------------------------------------------- data */
 
-async function load(view = state.view) {
-  state.view = view;
-  state.title = null;
-  const data = await api(`/api/state?view=${encodeURIComponent(view)}`);
-  state.emails = data.emails;
+let stateRequest = 0;
+let loadedView;
+let searchTimer;
+
+async function load({ refresh = false } = {}) {
+  const { view, title, query } = state;
+  const request = ++stateRequest;
+  const viewKey = JSON.stringify([view, title, query]);
+  const apiView = query || title ? 'search' : view;
+  let data;
+  try {
+    data = await api(`/api/state?view=${encodeURIComponent(apiView)}`);
+  } catch (err) {
+    if (request === stateRequest) throw err;
+    return;
+  }
+  if (request !== stateRequest) return;
+
+  const emails = title && !query
+    ? data.emails.filter((m) => m.label === title && m.folder !== 'trash')
+    : data.emails;
+  const sameView = loadedView === viewKey;
+  const newMail = refresh && sameView && view === 'inbox' && !title && !query
+    && emails.some((email) => !state.emails.some((previous) => previous.id === email.id));
+  const changed = !sameView || JSON.stringify(data.counts) !== JSON.stringify(state.counts)
+    || JSON.stringify(emails) !== JSON.stringify(state.emails);
+  loadedView = viewKey;
+  state.emails = emails;
   state.counts = data.counts;
-  if (data.profile) {
+  if (data.profile && (!refresh || !sameView)) {
     state.profile = data.profile;
     state.me = data.profile.email || state.me;
     applyProfile();
   }
-  render();
+  if (!refresh || changed) render();
+  if (newMail) toast('Nouveau message reçu');
+}
+
+function navigate(view, title = null) {
+  clearTimeout(searchTimer);
+  $('#search').value = '';
+  state.query = '';
+  state.view = view;
+  state.title = title;
+  return load();
 }
 
 async function openEmail(id) {
@@ -379,6 +413,7 @@ async function openEmail(id) {
   $('#readDate').textContent = shortDate(email.scheduled_at);
   $('#readDate').title = longDate(email.scheduled_at);
   $('#readBody').textContent = email.body || '';
+  renderReadAttachments(email);
   $('#readLabel').textContent = email.label || 'Boîte de réception';
   $('#readVerified').style.display = email.verified ? '' : 'none';
 
@@ -391,7 +426,11 @@ async function openEmail(id) {
   render();
 }
 
-const closeRead = () => $('#readPanel').classList.remove('is-open');
+function closeRead() {
+  const options = $('#readOptions');
+  if (options.matches(':popover-open')) options.hidePopover();
+  $('#readPanel').classList.remove('is-open');
+}
 
 /* ------------------------------------------------------------- actions */
 
@@ -405,17 +444,113 @@ async function toggleStar(id) {
     star.classList.toggle('is-on', next);
     star.innerHTML = next ? STAR_FILLED : STAR_OUTLINE;
   }
-  await load(state.view);
+  await load();
 }
 
 async function patchCurrent(payload) {
   if (!state.current) return;
-  await api(`/api/emails/${state.current.id}`, {
+  const id = state.current.id;
+  const { email } = await api(`/api/emails/${id}`, {
     method: 'PATCH',
     body: JSON.stringify(payload),
   });
-  await load(state.view);
+  if (state.current?.id === id) Object.assign(state.current, email);
+  await load();
 }
+
+const readOptions = $('#readOptions');
+const readAction = $('#readAction');
+const readActionDate = $('#readActionDate');
+const readActionChoice = $('#readActionChoice');
+const readActionError = $('#readActionError');
+const readActionSubmit = $('#readActionSubmit');
+
+const READ_ACTIONS = {
+  move: { title: 'Déplacer vers', field: 'Dossier', submit: 'Déplacer' },
+  label: { title: 'Ajouter un libellé', field: 'Libellé', submit: 'Appliquer' },
+  snooze: { title: 'Mettre en attente', submit: 'Mettre en attente' },
+};
+
+const MAIL_FOLDERS = [
+  ['inbox', 'Boîte de réception'],
+  ['archive', 'Archives'],
+  ['trash', 'Corbeille'],
+];
+
+function openReadAction(action) {
+  const { title, field, submit } = READ_ACTIONS[action];
+  const snooze = action === 'snooze';
+  readAction.dataset.action = action;
+  $('#readActionTitle').textContent = title;
+  readActionSubmit.textContent = submit;
+  $('#readActionChoiceLabel').textContent = field || '';
+  $('#readActionChoiceField').hidden = readActionChoice.disabled = snooze;
+  $('#readActionDateField').hidden = readActionDate.disabled = !snooze;
+  readActionDate.value = '';
+  readActionDate.setCustomValidity('');
+  readActionError.hidden = true;
+  if (action === 'move') {
+    readActionChoice.replaceChildren(...MAIL_FOLDERS.map(([value, name]) => new Option(name, value)));
+    readActionChoice.value = state.current.folder;
+  }
+  if (action === 'label') {
+    const labels = new Set([...Array.from($('#fLabel').options, (option) => option.value), state.current.label]);
+    readActionChoice.replaceChildren(...Array.from(labels, (label) => new Option(label, label)));
+    readActionChoice.value = state.current.label;
+  }
+  readAction.showModal();
+  (snooze ? readActionDate : readActionChoice).focus();
+}
+
+readOptions.addEventListener('click', (e) => {
+  const button = e.target.closest('button');
+  if (!button) return;
+  readOptions.hidePopover();
+  if (!state.current || !button.value) return;
+  if (button.value === 'print') return window.print();
+  openReadAction(button.value);
+});
+
+$('#readActionCancel').addEventListener('click', () => readAction.close());
+readAction.addEventListener('cancel', (e) => {
+  if (readActionSubmit.disabled) e.preventDefault();
+});
+readActionDate.addEventListener('input', () => readActionDate.setCustomValidity(''));
+
+$('#readActionForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const action = readAction.dataset.action;
+  const choice = readActionChoice.value;
+  let payload = { folder: choice };
+  if (action === 'label') payload = { label: choice };
+  if (action === 'snooze') {
+    const date = new Date(readActionDate.value);
+    if (!(date.getTime() > Date.now())) {
+      readActionDate.setCustomValidity('Choisissez une date et une heure futures.');
+      readActionDate.reportValidity();
+      return;
+    }
+    payload = { folder: 'inbox', scheduled_at: date.toISOString() };
+  }
+  readActionSubmit.disabled = $('#readActionCancel').disabled = true;
+  readActionError.hidden = true;
+  try {
+    await patchCurrent(payload);
+    readAction.close();
+    if (action === 'label') {
+      $('#readLabel').textContent = state.current.label;
+      toast('Libellé mis à jour');
+    } else {
+      closeRead();
+      toast(action === 'snooze' ? 'Message mis en attente' : 'Message déplacé');
+    }
+  } catch (err) {
+    readActionError.textContent = err.message;
+    readActionError.hidden = false;
+  } finally {
+    readActionSubmit.disabled = $('#readActionCancel').disabled = false;
+  }
+});
 
 /* --------------------------------------------------------------- compose */
 
@@ -551,7 +686,7 @@ async function saveContact() {
     }
     closeContactSheet();
     await refreshContacts();
-    await load(state.view);
+    await load();
     toast('Contact enregistré');
   } catch (err) {
     toast(err.message);
@@ -566,7 +701,7 @@ async function deleteContact() {
     await api(`/api/contacts/${c.id}`, { method: 'DELETE' });
     closeContactSheet();
     await refreshContacts();
-    await load(state.view);
+    await load();
     toast('Contact supprimé');
   } catch (err) {
     toast(err.message);
@@ -688,6 +823,78 @@ async function removePhoto() {
   }
 }
 
+const MAX_FILE_BYTES = 10 * 1024 ** 2;
+const MAX_ATTACHMENT_BYTES = 20 * 1024 ** 2;
+const MAX_ATTACHMENTS = 10;
+const ATTACHMENT_DOWNLOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>';
+const ATTACHMENT_REMOVE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>';
+let draftAttachments = [];
+
+function attachmentText(file) {
+  const [size, unit] = file.size < 1024
+    ? [file.size, 'o']
+    : file.size < 1024 ** 2 ? [file.size / 1024, 'Ko'] : [file.size / 1024 ** 2, 'Mo'];
+  const formatted = size.toLocaleString('fr-FR', { maximumFractionDigits: 1 });
+  return `<span class="attachment-item__text">
+    <span class="attachment-item__name">${escapeHTML(file.name)}</span>
+    <span class="attachment-item__size">${formatted} ${unit}</span>
+  </span>`;
+}
+
+function renderReadAttachments(email) {
+  const files = email.attachments || [];
+  $('#readAttachments').hidden = !files.length;
+  $('#readAttachmentList').innerHTML = files.map((file) => `<li>
+    <a class="attachment-item" href="/api/emails/${email.id}/attachments/${file.id}" download>
+      ${attachmentText(file)}${ATTACHMENT_DOWNLOAD_ICON}
+    </a>
+  </li>`).join('');
+}
+
+function renderDraftAttachments() {
+  $('#draftAttachmentList').innerHTML = draftAttachments.map((file, index) => `
+    <li class="attachment-item">
+      ${attachmentText(file)}
+      <button class="iconbtn" type="button" data-remove-attachment="${index}" aria-label="Retirer ${escapeHTML(file.name)}">
+        ${ATTACHMENT_REMOVE_ICON}
+      </button>
+    </li>`).join('');
+}
+
+function encodeAttachment(file) {
+  if (!file.localFile) return { id: file.id };
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve({ name: file.name, data: reader.result.slice(reader.result.lastIndexOf(',') + 1) });
+    reader.onerror = () => reject(new Error(`Impossible de lire « ${file.name} ».`));
+    reader.readAsDataURL(file.localFile);
+  });
+}
+
+$('#btnAttach').addEventListener('click', () => $('#fAttachments').click());
+$('#fAttachments').addEventListener('change', (event) => {
+  const files = Array.from(event.target.files, (file) => ({ name: file.name, size: file.size, localFile: file }));
+  event.target.value = '';
+  const selection = [...draftAttachments, ...files];
+  if (selection.length > MAX_ATTACHMENTS) return toast('Ajoutez au maximum 10 fichiers.');
+  if (files.some((file) => file.size > MAX_FILE_BYTES)) return toast('Chaque fichier doit faire au maximum 10 Mo.');
+  if (selection.reduce((total, file) => total + file.size, 0) > MAX_ATTACHMENT_BYTES) {
+    return toast('Les fichiers dépassent 20 Mo au total.');
+  }
+  draftAttachments = selection;
+  renderDraftAttachments();
+});
+
+$('#draftAttachmentList').addEventListener('click', (event) => {
+  const button = event.target.closest('[data-remove-attachment]');
+  if (!button) return;
+  const index = Number(button.dataset.removeAttachment);
+  draftAttachments.splice(index, 1);
+  renderDraftAttachments();
+  const buttons = $('#draftAttachmentList').querySelectorAll('button');
+  (buttons[Math.min(index, buttons.length - 1)] || $('#btnAttach')).focus();
+});
+
 function openCompose(prefill = {}) {
   $('#fSender').value = prefill.sender ?? 'Studio Lumière';
   $('#fRecipient').value = prefill.recipient ?? state.me;
@@ -696,22 +903,29 @@ function openCompose(prefill = {}) {
   $('#fLabel').value = prefill.label ?? 'Boîte de réception';
   $('#fTemplate').value = '';
   $('#fDate').value = '';
+  draftAttachments = [...(prefill.attachments || [])];
+  renderDraftAttachments();
   updateSendLabel();
   $('#compose').classList.add('is-open');
   setTimeout(() => (prefill.subject ? $('#fBody') : $('#fSender')).focus(), 260);
 }
 
 function closeCompose() {
+  if ($('#btnSend').disabled) return;
   $('#compose').classList.remove('is-open');
+  draftAttachments = [];
 }
 
 function updateSendLabel() {
+  if ($('#btnSend').disabled) return;
   const value = $('#fDate').value;
-  const future = value && new Date(value).getTime() > Date.now() + 60_000;
+  const future = value && new Date(value).getTime() > Date.now();
   $('#sendLabel').textContent = future ? 'Planifier' : 'Envoyer';
 }
 
 async function submitCompose() {
+  const send = $('#btnSend');
+  if (send.disabled) return;
   const sender = $('#fSender').value.trim();
   const recipient = $('#fRecipient').value.trim();
   const subject = $('#fSubject').value.trim();
@@ -727,7 +941,11 @@ async function submitCompose() {
   let iso = when ? new Date(when) : new Date();
   if (Number.isNaN(iso.getTime()) || iso.getTime() < Date.now() - 60_000) iso = new Date();
 
+  send.disabled = true;
+  $('#draftAttachments').inert = true;
+  $('#sendLabel').textContent = draftAttachments.length ? 'Enregistrement des fichiers…' : 'Enregistrement…';
   try {
+    const attachments = await Promise.all(draftAttachments.map(encodeAttachment));
     await api('/api/emails', {
       method: 'POST',
       body: JSON.stringify({
@@ -738,15 +956,22 @@ async function submitCompose() {
         body,
         label,
         scheduled_at: iso.toISOString(),
+        attachments,
       }),
     });
-    closeCompose();
-    const future = iso.getTime() > Date.now() + 60_000;
-    toast(future ? 'Message planifié' : 'Message reçu');
-    await load(future ? 'scheduled' : 'inbox');
   } catch (err) {
     toast(err.message);
+    return;
+  } finally {
+    send.disabled = false;
+    $('#draftAttachments').inert = false;
+    updateSendLabel();
   }
+  closeCompose();
+  closeRead();
+  const future = iso.getTime() > Date.now();
+  toast(future ? 'Message planifié' : 'Message reçu');
+  await navigate(future ? 'scheduled' : 'inbox').catch((err) => toast(err.message));
 }
 
 /* ------------------------------------------------------------- sélection */
@@ -799,7 +1024,7 @@ async function applySel(patch, label) {
     });
     const n = res.updated || ids.length;
     exitSelection();
-    await load(state.view);
+    await load();
     toast(`${n} message(s) ${label}`);
   } catch (err) {
     toast(err.message);
@@ -833,7 +1058,9 @@ $('#scrim').addEventListener('click', () => {
 });
 
 $('#tabs').addEventListener('click', () => {
-  if (state.view !== 'inbox') load('inbox');
+  if (state.view !== 'inbox' || state.title || $('#search').value) {
+    navigate('inbox').catch((err) => toast(err.message));
+  }
 });
 
 $('#drawer').addEventListener('click', (e) => {
@@ -845,20 +1072,8 @@ $('#drawer').addEventListener('click', (e) => {
     openContacts();
     return;
   }
-  if (target.startsWith('label:')) {
-    const label = target.slice(6);
-    state.query = '';
-    $('#search').value = '';
-    api('/api/state?view=all').then((data) => {
-      state.view = 'inbox';
-      state.title = label;
-      state.counts = data.counts;
-      state.emails = data.emails.filter((m) => m.label === label && m.folder !== 'trash');
-      render();
-    });
-    return;
-  }
-  load(target);
+  const destination = target.startsWith('label:') ? navigate('inbox', target.slice(6)) : navigate(target);
+  destination.catch((err) => toast(err.message));
 });
 
 listEl.addEventListener('pointerdown', startPress);
@@ -877,16 +1092,12 @@ listEl.addEventListener('contextmenu', (e) => {
 listEl.addEventListener('click', async (e) => {
   const bundle = e.target.closest('[data-bundle]');
   if (bundle && !selMode) {
-    const label = bundle.dataset.bundle;
-    state.query = '';
-    $('#search').value = '';
-    const data = await api('/api/state?view=all');
-    state.view = 'inbox';
-    state.title = label;
-    state.counts = data.counts;
-    state.emails = data.emails.filter((m) => m.label === label && m.folder !== 'trash');
-    render();
-    listEl.scrollTop = 0;
+    try {
+      await navigate('inbox', bundle.dataset.bundle);
+      listEl.scrollTop = 0;
+    } catch (err) {
+      toast(err.message);
+    }
     return;
   }
   const row = e.target.closest('.row');
@@ -907,7 +1118,7 @@ listEl.addEventListener('click', async (e) => {
 
 $('#btnBack').addEventListener('click', async () => {
   closeRead();
-  await load(state.view);
+  await load();
 });
 
 $('#readStar').addEventListener('click', async () => {
@@ -915,7 +1126,7 @@ $('#readStar').addEventListener('click', async () => {
 });
 
 $('#btnArchive').addEventListener('click', async () => {
-  await patchCurrent({ folder: 'trash', is_read: 1 });
+  await patchCurrent({ folder: 'archive', is_read: 1 });
   closeRead();
   toast('Message archivé');
 });
@@ -952,6 +1163,7 @@ $('#btnForward').addEventListener('click', () => {
     subject: `Tr: ${m.subject}`,
     body: `\n\n---------- Message transféré ----------\nDe : ${m.sender_name} <${m.sender_email}>\n\n${m.body}`,
     label: m.label,
+    attachments: m.attachments,
   });
 });
 
@@ -1009,7 +1221,7 @@ $('#contactFile').addEventListener('change', async (e) => {
       });
       editingContact = { ...contact, pendingPhoto: '' };
       await refreshContacts();
-      await load(state.view);
+      await load();
     } else {
       editingContact.pendingPhoto = data;
       editingContact.style = 'photo';
@@ -1100,6 +1312,7 @@ $('#btnCompose').addEventListener('click', () => {
 
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
+  if (readAction.open || readOptions.matches(':popover-open')) return;
   if (selMode) return exitSelection();
   if ($('#contactSheet').classList.contains('is-open')) return closeContactSheet();
   if ($('#contactsPanel').classList.contains('is-open')) return closeContacts();
@@ -1111,51 +1324,31 @@ document.addEventListener('keydown', (e) => {
 
 /* --------------------------------------------------------------- search */
 
-let searchTimer;
 $('#search').addEventListener('input', (e) => {
   clearTimeout(searchTimer);
-  const value = e.target.value;
-  searchTimer = setTimeout(async () => {
-    state.query = value;
-    if (value.trim() && state.view !== 'all') {
-      const data = await api('/api/state?view=all');
-      state.emails = data.emails;
-      state.counts = data.counts;
-    }
-    if (!value.trim() && state.view === 'all') {
-      state.view = 'inbox';
-      return load('inbox');
-    }
-    render();
+  const query = e.target.value.trim();
+  if (query === state.query) return;
+  if (!query) {
+    state.query = '';
+    load().catch((err) => toast(err.message));
+    return;
+  }
+  searchTimer = setTimeout(() => {
+    state.query = query;
+    load().catch((err) => toast(err.message));
   }, 150);
 });
 
 /* ---------------------------------------------- rafraîchissement doux */
 
-setInterval(async () => {
-  if ($('#compose').classList.contains('is-open') || state.query) return;
-  try {
-    const data = await api('/api/state?view=' + encodeURIComponent(state.view));
-    const prevLen = state.emails.length;
-    const changed =
-      data.emails.length !== prevLen ||
-      data.counts.inbox !== state.counts.inbox ||
-      data.counts.scheduled !== state.counts.scheduled;
-    state.counts = data.counts;
-    if (changed) {
-      state.emails = data.emails;
-      render();
-      if (state.view === 'inbox' && data.emails.length > prevLen) {
-        toast('Nouveau message reçu');
-      }
-    } else {
-      document.querySelectorAll('[data-count]').forEach((el) => {
-        const n = state.counts[el.dataset.count] || 0;
-        el.textContent = n ? String(n) : '';
-      });
-    }
-  } catch {}
-}, 20000);
+function refreshMail() {
+  return load({ refresh: true }).catch(() => {});
+}
+
+setInterval(refreshMail, 20_000);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) refreshMail();
+});
 
 /* ----------------------------------------------------------------- boot */
 
@@ -1165,6 +1358,12 @@ if ('serviceWorker' in navigator) {
   });
 }
 
-load('inbox').catch((err) => {
+load().catch((err) => {
   listEl.innerHTML = `<div class="empty"><strong>Connexion impossible</strong>${err.message}</div>`;
 });
+
+if ('EventSource' in window) {
+  const deliveries = new EventSource('/api/deliveries');
+  deliveries.addEventListener('open', refreshMail);
+  deliveries.addEventListener('delivery', refreshMail);
+}
