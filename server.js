@@ -20,6 +20,7 @@ db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
 db.exec(`
   CREATE TABLE IF NOT EXISTS emails (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    thread_id    INTEGER,
     sender_name  TEXT    NOT NULL,
     sender_email TEXT    NOT NULL DEFAULT '',
     recipient    TEXT    NOT NULL DEFAULT '',
@@ -59,6 +60,37 @@ db.exec(`
 `);
 if (!db.prepare('PRAGMA table_info(emails)').all().some((column) => column.name === 'is_snoozed')) {
   db.exec('ALTER TABLE emails ADD COLUMN is_snoozed INTEGER NOT NULL DEFAULT 0');
+}
+if (!db.prepare('PRAGMA table_info(emails)').all().some((column) => column.name === 'thread_id')) {
+  db.exec('BEGIN');
+  try {
+    db.exec('ALTER TABLE emails ADD COLUMN thread_id INTEGER');
+    linkLegacyReplies();
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+db.exec('CREATE INDEX IF NOT EXISTS idx_emails_thread ON emails (thread_id)');
+
+function linkLegacyReplies() {
+  const rows = db.prepare('SELECT id, subject, sender_email, recipient FROM emails ORDER BY scheduled_at, id').all();
+  const known = new Map();
+  const update = db.prepare('UPDATE emails SET thread_id = ? WHERE id = ?');
+  for (const mail of rows) {
+    const sender = mail.sender_email.trim().toLowerCase();
+    const recipient = mail.recipient.trim().toLowerCase();
+    const subject = mail.subject.trim().toLowerCase().replace(/^(re\s*:\s*)+/, '').trim();
+    if (!subject || !/^[^\s@,;]+@[^\s@,;]+$/.test(sender) || !/^[^\s@,;]+@[^\s@,;]+$/.test(recipient)) continue;
+    const reversed = known.get(JSON.stringify([subject, recipient, sender]));
+    const isReply = /^re\s*:/i.test(mail.subject.trim());
+    const id = isReply && reversed?.size === 1 ? reversed.values().next().value : mail.id;
+    if (id !== mail.id) update.run(id, mail.id);
+    const key = JSON.stringify([subject, sender, recipient]);
+    if (!known.has(key)) known.set(key, new Set());
+    known.get(key).add(id);
+  }
 }
 
 /* -------------------------------------------------------------- contacts */
@@ -296,35 +328,35 @@ function listEmails(view, now = nowISO(), includeUpcoming = false) {
       return db
         .prepare(
           `SELECT * FROM emails WHERE scheduled_at > ? AND folder != 'trash' AND is_snoozed = ?
-           ORDER BY scheduled_at ASC`
+           ORDER BY scheduled_at ASC, id ASC`
         )
         .all(now, view === 'snoozed' ? 1 : 0);
     case 'starred':
       return db
         .prepare(
           `SELECT * FROM emails WHERE is_starred = 1 AND folder != 'trash'
-           ORDER BY scheduled_at DESC`
+           ORDER BY scheduled_at DESC, id DESC`
         )
         .all();
     case 'trash':
       return db
-        .prepare(`SELECT * FROM emails WHERE folder = 'trash' ORDER BY scheduled_at DESC`)
+        .prepare(`SELECT * FROM emails WHERE folder = 'trash' ORDER BY scheduled_at DESC, id DESC`)
         .all();
     case 'archive':
       return db
-        .prepare(`SELECT * FROM emails WHERE folder = 'archive' ORDER BY scheduled_at DESC`)
+        .prepare(`SELECT * FROM emails WHERE folder = 'archive' ORDER BY scheduled_at DESC, id DESC`)
         .all();
     case 'all':
-      return db.prepare(`SELECT * FROM emails ORDER BY scheduled_at DESC`).all();
+      return db.prepare(`SELECT * FROM emails ORDER BY scheduled_at DESC, id DESC`).all();
     case 'mail':
-      return db.prepare(`SELECT * FROM emails WHERE scheduled_at <= ? AND folder != 'trash' ORDER BY scheduled_at DESC`).all(now);
+      return db.prepare(`SELECT * FROM emails WHERE scheduled_at <= ? AND folder != 'trash' ORDER BY scheduled_at DESC, id DESC`).all(now);
     case 'search':
       return db.prepare(`
         SELECT emails.*, scheduled_at > :now AS is_pending,
                (SELECT json_group_array(name) FROM attachments WHERE email_id = emails.id) AS attachment_names
         FROM emails
         WHERE scheduled_at <= :now OR (:upcoming = 1 AND folder != 'trash')
-        ORDER BY scheduled_at DESC
+        ORDER BY scheduled_at DESC, id DESC
       `).all({ ':now': now, ':upcoming': includeUpcoming ? 1 : 0 }).map(({ attachment_names, ...email }) => {
         const names = JSON.parse(attachment_names);
         return { ...email, attachment_names: names, has_attachments: names.length ? 1 : 0 };
@@ -333,10 +365,53 @@ function listEmails(view, now = nowISO(), includeUpcoming = false) {
       return db
         .prepare(
           `SELECT * FROM emails WHERE folder = 'inbox' AND scheduled_at <= ?
-           ORDER BY scheduled_at DESC`
+           ORDER BY scheduled_at DESC, id DESC`
         )
         .all(now);
   }
+}
+
+function threadKey(email, now) {
+  return email.folder === 'trash' || email.scheduled_at > now
+    ? `message-${email.id}` : `thread-${email.thread_id ?? email.id}`;
+}
+
+function withConversationSummaries(emails, now) {
+  if (!emails.length) return emails;
+  const groups = new Map();
+  const ids = emails.map((email) => email.id);
+  const anchors = [...new Set(emails
+    .filter((email) => email.folder !== 'trash' && email.scheduled_at <= now)
+    .map((email) => email.thread_id ?? email.id))];
+  const rows = db.prepare(`
+    WITH selected(id) AS (SELECT value FROM json_each(:ids)),
+         threads(id) AS (SELECT value FROM json_each(:anchors))
+    SELECT e.id, e.thread_id, e.sender_name, e.sender_email, e.folder, e.is_read, e.scheduled_at,
+           (SELECT json_group_array(json_object('id', id, 'name', name))
+            FROM (SELECT id, name FROM attachments WHERE email_id = e.id ORDER BY id LIMIT 2)) AS files
+    FROM emails e
+    WHERE e.id IN selected OR ((e.id IN threads OR e.thread_id IN threads)
+      AND e.folder != 'trash' AND e.scheduled_at <= :now)
+    ORDER BY e.scheduled_at ASC, e.id ASC
+  `).all({ ':ids': JSON.stringify(ids), ':anchors': JSON.stringify(anchors), ':now': now });
+  for (const row of rows) {
+    const id = threadKey(row, now);
+    if (!groups.has(id)) groups.set(id, { id, count: 0, unread: false, senders: new Map(), attachments: [] });
+    const group = groups.get(id);
+    group.count++;
+    group.unread ||= !row.is_read;
+    const senderKey = (row.sender_email || row.sender_name).trim().toLowerCase();
+    if (!group.senders.has(senderKey)) group.senders.set(senderKey, { name: row.sender_name, email: row.sender_email });
+    if (group.attachments.length < 2) {
+      for (const file of JSON.parse(row.files).slice(0, 2 - group.attachments.length)) {
+        group.attachments.push({ ...file, emailId: row.id });
+      }
+    }
+  }
+  return emails.map((email) => {
+    const group = groups.get(threadKey(email, now));
+    return { ...email, conversation: { ...group, senders: [...group.senders.values()] } };
+  });
 }
 
 const deliveryClients = new Set();
@@ -379,6 +454,17 @@ function emailDetails(email) {
     'SELECT id, name, length(content) AS size FROM attachments WHERE email_id = ? ORDER BY id'
   ).all(email.id);
   return { ...withAvatars([email])[0], attachments };
+}
+
+function threadMembers(email, now) {
+  if (email.folder === 'trash') return [email];
+  return db.prepare(`
+    SELECT emails.*, EXISTS(SELECT 1 FROM attachments WHERE email_id = emails.id) AS has_attachments
+    FROM emails
+    WHERE id = :selected OR ((id = :anchor OR thread_id = :anchor)
+      AND folder != 'trash' AND scheduled_at <= :now)
+    ORDER BY scheduled_at ASC, id ASC
+  `).all({ ':selected': email.id, ':anchor': email.thread_id ?? email.id, ':now': now });
 }
 
 function readAttachments(items = []) {
@@ -629,7 +715,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, {
         view,
         now,
-        emails: withAvatars(listEmails(view, now, url.searchParams.get('upcoming') === '1')),
+        emails: withAvatars(withConversationSummaries(listEmails(view, now, url.searchParams.get('upcoming') === '1'), now)),
         counts: badgeCounts(now),
         labelCounts: labelCounts(now),
         profile: readProfile(),
@@ -820,16 +906,23 @@ const server = http.createServer(async (req, res) => {
         return json(res, 400, { error: 'sender_name et subject sont requis' });
       }
       const attachments = readAttachments(b.attachments);
+      const replyTo = Number(b.reply_to);
+      if (b.reply_to != null && (!Number.isSafeInteger(replyTo) || replyTo < 1)) {
+        return json(res, 400, { error: 'Le message d’origine est invalide.' });
+      }
+      const parent = b.reply_to == null ? null : getEmail(replyTo);
+      if (b.reply_to != null && !parent) return json(res, 404, { error: 'Le message d’origine est introuvable.' });
       let id;
       db.exec('BEGIN');
       try {
         const info = db.prepare(
           `INSERT INTO emails
-            (sender_name, sender_email, recipient, subject, body, label, folder,
+            (thread_id, sender_name, sender_email, recipient, subject, body, label, folder,
              scheduled_at, is_read, is_starred, verified, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'inbox', ?, 0, ?, ?, ?)`
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'inbox', ?, 0, ?, ?, ?)`
         )
         .run(
+          parent?.thread_id ?? parent?.id ?? null,
           clean(b.sender_name, 120).trim(),
           clean(b.sender_email, 160).trim(),
           clean(b.recipient, 160).trim(),
@@ -877,10 +970,17 @@ const server = http.createServer(async (req, res) => {
       if (!email) return json(res, 404, { error: 'introuvable' });
 
       if (req.method === 'GET') {
-        if (!email.is_read) db.prepare('UPDATE emails SET is_read = 1 WHERE id = ?').run(id);
+        const now = nowISO();
+        const thread = threadMembers(email, now);
+        const opened = new Set((email.scheduled_at > now ? [email] : thread)
+          .filter((message) => !message.is_read).map((message) => message.id));
+        if (opened.size) {
+          db.prepare('UPDATE emails SET is_read = 1 WHERE id IN (SELECT value FROM json_each(?))').run(JSON.stringify([...opened]));
+        }
         return json(res, 200, {
           email: emailDetails({ ...email, is_read: 1 }),
-          counts: badgeCounts(),
+          thread: withAvatars(thread.map((message) => opened.has(message.id) ? { ...message, is_read: 1 } : message)),
+          counts: badgeCounts(now),
         });
       }
 
@@ -905,14 +1005,17 @@ const server = http.createServer(async (req, res) => {
           sets.push('label = ?');
           values.push(clean(b.label, 60).trim() || 'Boîte de réception');
         }
-        if (b.scheduled_at) {
+        if ('scheduled_at' in b) {
+          const date = typeof b.scheduled_at === 'string' || typeof b.scheduled_at === 'number'
+            ? new Date(b.scheduled_at) : new Date(NaN);
+          if (Number.isNaN(date.getTime())) return json(res, 400, { error: 'Date et heure invalides.' });
           sets.push('scheduled_at = ?', 'is_snoozed = ?');
-          values.push(normaliseDate(b.scheduled_at), b.is_snoozed === true ? 1 : 0);
+          values.push(date.toISOString(), b.is_snoozed === true ? 1 : 0);
         }
         if (!sets.length) return json(res, 400, { error: 'rien à mettre à jour' });
         values.push(id);
         db.prepare(`UPDATE emails SET ${sets.join(', ')} WHERE id = ?`).run(...values);
-        if ('folder' in b || b.scheduled_at) scheduleDelivery();
+        if ('folder' in b || 'scheduled_at' in b) scheduleDelivery();
         return json(res, 200, { email: getEmail(id), counts: badgeCounts() });
       }
 
