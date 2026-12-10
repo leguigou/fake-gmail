@@ -402,9 +402,9 @@ button { cursor: pointer; }
   align-items: center;
   gap: 5px;
   vertical-align: middle;
-  margin-left: 8px;
-  height: 22px;
-  padding: 0 8px 0 3px;
+  margin-left: 6px;
+  height: 18px;
+  padding: 0 8px;
   border-radius: 5px;
   background: var(--chip);
   color: var(--chip-text);
@@ -415,6 +415,12 @@ button { cursor: pointer; }
   line-height: 22px;
 }
 .chip svg { width: 13px; height: 13px; fill: currentColor; }
+.chip__chev {
+  width: 20px; height: 20px;
+  fill: #6879a7;
+  vertical-align: middle;
+  margin-left: 6px;
+}
 
 .msg {
   background: var(--card);

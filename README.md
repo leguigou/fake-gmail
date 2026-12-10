@@ -1,6 +1,6 @@
-# Cinemail
+# Fake Gmail
 
-Boîte de réception fictive pour le cinéma. L'interface reproduit l'application Gmail
+Boîte de réception fictive pour le cinéma (décor de tournage). L'interface reproduit l'application Gmail
 mobile (thème clair, français) : liste des messages, vue de lecture, tiroir latéral,
 et un écran de rédaction qui permet de créer un message avec expéditeur, destinataire,
 objet, corps, libellé et date d'envoi.
@@ -57,3 +57,6 @@ docker compose up -d --build
 L'app écoute sur le port 3000. En production, le routage du domaine et le certificat
 sont gérés par la plateforme (Dokploy + Traefik) ; le volume `cinemail_data` conserve
 la base entre les déploiements.
+
+Un push (ou une fusion) sur `main` déclenche automatiquement un redéploiement via le
+webhook configuré dans les réglages du dépôt.

@@ -27,7 +27,7 @@
     </button>
     <div class="searchbar">
       <input id="search" type="search" placeholder="Rechercher dans les messages" aria-label="Rechercher">
-      <svg class="spark" viewBox="0 0 24 24"><path d="M12 2.5c.8 4.6 3.4 7.2 8 8-4.6.8-7.2 3.4-8 8-.8-4.6-3.4-7.2-8-8 4.6-.8 7.2-3.4 8-8Z"/></svg>
+      <svg class="spark" viewBox="0 0 24 24"><path transform="translate(-3.84 -3.36) scale(1.32)" d="M12 2.5c.8 4.6 3.4 7.2 8 8-4.6.8-7.2 3.4-8 8-.8-4.6-3.4-7.2-8-8 4.6-.8 7.2-3.4 8-8Z"/></svg>
     </div>
     <button class="avatar avatar--me" id="meAvatar" title="Mon profil">CA</button>
   </header>
@@ -43,10 +43,10 @@
     <span class="selbar__count" id="selCount">0</span>
     <div class="spacer"></div>
     <button class="iconbtn" id="selArchive" title="Archiver" aria-label="Archiver">
-      <svg viewBox="0 0 24 24"><path d="M20.54 5.23l-1.39-1.68A2 2 0 0 0 17.5 3h-11c-.47 0-.88.21-1.16.55L3.46 5.23A1.99 1.99 0 0 0 3 6.5V19a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6.5c0-.48-.17-.93-.46-1.27ZM12 17.5 6.5 12H10v-2h4v2h3.5L12 17.5ZM5.12 5l.81-1h12l.94 1H5.12Z"/></svg>
+      <svg viewBox="0 0 24 24"><path d="M4 6.5h16v12.2a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6.5Z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M3.5 3.4h17a1 1 0 0 1 .95 1.32l-.62 1.9H3.17l-.62-1.9A1 1 0 0 1 3.5 3.4Z"/><path d="M12 18.2 7.5 13.5h2.85v-2.6h3.3v2.6h2.85L12 18.2Z"/></svg>
     </button>
     <button class="iconbtn" id="selDelete" title="Supprimer" aria-label="Supprimer">
-      <svg viewBox="0 0 24 24"><path d="M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12ZM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4Z"/></svg>
+      <svg viewBox="0 0 24 24"><path d="M17.6 9v9.8H6.4V9h11.2m-1.7-6h-7.8l-1 1H3.6v2h16.8V4h-3.5l-1-1ZM17 7H7v12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2V7Z"/></svg>
     </button>
     <button class="iconbtn" id="selRead" title="Marquer comme lu" aria-label="Marquer comme lu">
       <svg viewBox="0 0 24 24"><path d="M21 8.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8.4l9-5.2 9 5.2ZM5 10.3V19h14v-8.7l-7 4-7-4Z"/></svg>
@@ -100,11 +100,11 @@
       Planifiés <span class="navitem__count" data-count="scheduled"></span>
     </button>
     <button class="navitem" data-drawer="archive">
-      <svg viewBox="0 0 24 24"><path d="M20.54 5.23l-1.39-1.68A2 2 0 0 0 17.5 3h-11c-.47 0-.88.21-1.16.55L3.46 5.23A1.99 1.99 0 0 0 3 6.5V19a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6.5c0-.48-.17-.93-.46-1.27ZM12 17.5 6.5 12H10v-2h4v2h3.5L12 17.5ZM5.12 5l.81-1h12l.94 1H5.12Z"/></svg>
+      <svg viewBox="0 0 24 24"><path d="M4 6.5h16v12.2a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6.5Z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M3.5 3.4h17a1 1 0 0 1 .95 1.32l-.62 1.9H3.17l-.62-1.9A1 1 0 0 1 3.5 3.4Z"/><path d="M12 18.2 7.5 13.5h2.85v-2.6h3.3v2.6h2.85L12 18.2Z"/></svg>
       Archives <span class="navitem__count" data-count="archive"></span>
     </button>
     <button class="navitem" data-drawer="trash">
-      <svg viewBox="0 0 24 24"><path d="M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12ZM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4Z"/></svg>
+      <svg viewBox="0 0 24 24"><path d="M17.6 9v9.8H6.4V9h11.2m-1.7-6h-7.8l-1 1H3.6v2h16.8V4h-3.5l-1-1ZM17 7H7v12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2V7Z"/></svg>
       Corbeille <span class="navitem__count" data-count="trash"></span>
     </button>
     <button class="navitem" data-drawer="contacts">
@@ -147,16 +147,16 @@
       </button>
       <div class="spacer"></div>
       <button class="iconbtn" aria-label="Assistant" style="color:#1f1f1f">
-        <svg viewBox="0 0 24 24"><path d="M12 2.5c.8 4.6 3.4 7.2 8 8-4.6.8-7.2 3.4-8 8-.8-4.6-3.4-7.2-8-8 4.6-.8 7.2-3.4 8-8Z"/></svg>
+        <svg viewBox="0 0 24 24"><path transform="translate(-3.84 -3.36) scale(1.32)" d="M12 2.5c.8 4.6 3.4 7.2 8 8-4.6.8-7.2 3.4-8 8-.8-4.6-3.4-7.2-8-8 4.6-.8 7.2-3.4 8-8Z"/></svg>
       </button>
       <button class="iconbtn" id="btnArchive" aria-label="Archiver">
-        <svg viewBox="0 0 24 24"><path d="M20.54 5.23l-1.39-1.68A2 2 0 0 0 17.5 3h-11c-.47 0-.88.21-1.16.55L3.46 5.23A1.99 1.99 0 0 0 3 6.5V19a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6.5c0-.48-.17-.93-.46-1.27ZM12 17.5 6.5 12H10v-2h4v2h3.5L12 17.5ZM5.12 5l.81-1h12l.94 1H5.12Z"/></svg>
+        <svg viewBox="0 0 24 24"><path d="M4 6.5h16v12.2a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6.5Z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M3.5 3.4h17a1 1 0 0 1 .95 1.32l-.62 1.9H3.17l-.62-1.9A1 1 0 0 1 3.5 3.4Z"/><path d="M12 18.2 7.5 13.5h2.85v-2.6h3.3v2.6h2.85L12 18.2Z"/></svg>
       </button>
       <button class="iconbtn" id="btnDelete" aria-label="Supprimer">
-        <svg viewBox="0 0 24 24"><path d="M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12ZM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4Z"/></svg>
+        <svg viewBox="0 0 24 24"><path d="M17.6 9v9.8H6.4V9h11.2m-1.7-6h-7.8l-1 1H3.6v2h16.8V4h-3.5l-1-1ZM17 7H7v12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2V7Z"/></svg>
       </button>
       <button class="iconbtn" id="btnUnread" aria-label="Marquer comme non lu">
-        <svg viewBox="0 0 24 24"><path d="M20 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2Zm0 4-8 5-8-5V6l8 5 8-5v2Z"/></svg>
+        <svg viewBox="0 0 24 24"><path d="M20 5H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2Zm0 12H4V9l8 5 8-5v8Z"/><circle cx="19.6" cy="4.4" r="2.6"/></svg>
       </button>
       <button class="iconbtn" aria-label="Plus d'options">
         <svg viewBox="0 0 24 24"><path d="M12 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm0 2a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm0 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z"/></svg>
@@ -164,9 +164,7 @@
     </div>
     <div class="read__scroll">
       <div class="read__subjectwrap">
-        <h1 class="read__subject"><span id="readSubject">Objet du message</span><span class="chip" id="readChip">
-          <svg viewBox="0 0 24 24"><path d="M9.2 5.6 15.6 12l-6.4 6.4z"/></svg>
-          <span id="readLabel">Boîte de réception</span></span></h1>
+        <h1 class="read__subject"><span id="readSubject">Objet du message</span><svg class="chip__chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 3.5H16L22 12L16 20.5H2L8 12Z"/></svg><span class="chip" id="readChip"><span id="readLabel">Boîte de réception</span></span></h1>
         <button class="row__star read__star" id="readStar" aria-label="Suivre">
           <svg viewBox="0 0 24 24"><path d="M22 9.24l-7.19-.62L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21 12 17.27 18.18 21l-1.63-7.03L22 9.24ZM12 15.4l-3.76 2.27 1-4.28-3.32-2.88 4.38-.38L12 6.1l1.71 4.04 4.38.38-3.32 2.88 1 4.28L12 15.4Z"/></svg>
         </button>
@@ -190,7 +188,7 @@
           </div>
           <div class="msg__right">
             <button class="iconbtn" aria-label="Réagir">
-              <svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16Zm-3.5-6a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Zm7 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Zm-8.1-4.2A4.48 4.48 0 0 1 12 8.5c1.85 0 3.45.9 4.6 2.3l-1.4 1.1A2.98 2.98 0 0 0 12 10.5c-1.3 0-2.45.6-3.2 1.5l-1.4-1.2Z"/></svg>
+              <svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16Z"/><circle cx="8.8" cy="9.4" r="1.45"/><circle cx="15.2" cy="9.4" r="1.45"/><path d="M7.9 13.6c.85 1.65 2.3 2.5 4.1 2.5s3.25-.85 4.1-2.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
             </button>
             <button class="iconbtn" aria-label="Répondre">
               <svg viewBox="0 0 24 24"><path d="M10 9V5l-7 7 7 7v-4.1c5 0 8.5 1.6 11 5.1-1-5-4-10-11-11Z"/></svg>
@@ -212,7 +210,7 @@
           Transférer
         </button>
         <button class="pill pill--icon" aria-label="Réaction rapide">
-          <svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16Zm-3.5-6a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Zm7 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Zm-8.1-4.2A4.48 4.48 0 0 1 12 8.5c1.85 0 3.45.9 4.6 2.3l-1.4 1.1A2.98 2.98 0 0 0 12 10.5c-1.3 0-2.45.6-3.2 1.5l-1.4-1.2Z"/></svg>
+          <svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16Z"/><circle cx="8.8" cy="9.4" r="1.45"/><circle cx="15.2" cy="9.4" r="1.45"/><path d="M7.9 13.6c.85 1.65 2.3 2.5 4.1 2.5s3.25-.85 4.1-2.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
         </button>
       </div>
     </div>
@@ -274,7 +272,7 @@
       </button>
       <div class="spacer"></div>
       <button class="iconbtn" id="btnCancelCompose" aria-label="Abandonner">
-        <svg viewBox="0 0 24 24"><path d="M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12ZM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4Z"/></svg>
+        <svg viewBox="0 0 24 24"><path d="M17.6 9v9.8H6.4V9h11.2m-1.7-6h-7.8l-1 1H3.6v2h16.8V4h-3.5l-1-1ZM17 7H7v12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2V7Z"/></svg>
       </button>
     </div>
   </section>
@@ -337,7 +335,7 @@
       </button>
       <div class="sheet__title" id="contactTitle">Nouveau contact</div>
       <button class="iconbtn" id="btnDeleteContact" aria-label="Supprimer le contact">
-        <svg viewBox="0 0 24 24"><path d="M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12ZM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4Z"/></svg>
+        <svg viewBox="0 0 24 24"><path d="M17.6 9v9.8H6.4V9h11.2m-1.7-6h-7.8l-1 1H3.6v2h16.8V4h-3.5l-1-1ZM17 7H7v12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2V7Z"/></svg>
       </button>
     </div>
 
