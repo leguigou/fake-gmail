@@ -198,8 +198,9 @@ function rowHTML(email) {
   const unread = !email.is_read;
   const dateIso = email.scheduled_at;
   return `
-    <div class="row ${unread ? 'is-unread' : ''}" data-id="${email.id}">
+    <div class="row ${unread ? 'is-unread' : ''} ${sel.has(String(email.id)) ? 'is-selected' : ''}" data-id="${email.id}">
       ${avatarHTML(email.avatar, 'row__avatar')}
+      <div class="row__check"><span><svg viewBox="0 0 24 24"><path d="M9.5 16.2 5.3 12l1.4-1.4 2.8 2.8 6-6L16.9 8.8l-7.4 7.4Z"/></svg></span></div>
       <div class="row__body">
         <div class="row__nameline">
           ${CHEV}
@@ -690,6 +691,81 @@ async function submitCompose() {
   }
 }
 
+/* ------------------------------------------------------------- sélection */
+
+const sel = new Set();
+let selMode = false;
+let pressTimer = null;
+let pressOrigin = null;
+let lastLongPress = { id: null, at: 0 };
+
+function enterSelection(id) {
+  selMode = true;
+  if (id) sel.add(String(id));
+  app.classList.add('is-selecting');
+  render();
+  updateSelBar();
+  if (navigator.vibrate) navigator.vibrate(12);
+}
+
+function exitSelection() {
+  selMode = false;
+  sel.clear();
+  app.classList.remove('is-selecting');
+  render();
+  updateSelBar();
+}
+
+function toggleSel(id) {
+  const key = String(id);
+  if (sel.has(key)) sel.delete(key);
+  else sel.add(key);
+  if (!sel.size) return exitSelection();
+  render();
+  updateSelBar();
+}
+
+function updateSelBar() {
+  $('#selCount').textContent = String(sel.size);
+  const total = state.emails.length;
+  $('#selAllRow').classList.toggle('is-on', total > 0 && sel.size >= total);
+}
+
+async function applySel(read) {
+  const ids = [...sel].map(Number);
+  if (!ids.length) return;
+  try {
+    const res = await api('/api/emails/bulk', {
+      method: 'POST',
+      body: JSON.stringify({ ids, patch: { is_read: read } }),
+    });
+    const n = res.updated || ids.length;
+    exitSelection();
+    await load(state.view);
+    toast(read ? `${n} message(s) marqué(s) comme lu` : `${n} message(s) marqué(s) comme non lu`);
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+function startPress(e) {
+  const row = e.target.closest('.row');
+  if (!row || e.button === 2) return;
+  pressOrigin = { x: e.clientX, y: e.clientY, id: row.dataset.id };
+  clearTimeout(pressTimer);
+  pressTimer = setTimeout(() => {
+    if (!pressOrigin) return;
+    lastLongPress = { id: String(pressOrigin.id), at: Date.now() };
+    if (selMode) toggleSel(pressOrigin.id);
+    else enterSelection(pressOrigin.id);
+  }, 450);
+}
+
+function cancelPress() {
+  clearTimeout(pressTimer);
+  pressOrigin = null;
+}
+
 /* --------------------------------------------------------------- events */
 
 $('#btnMenu').addEventListener('click', () => app.classList.add('is-drawer-open'));
@@ -727,15 +803,34 @@ $('#drawer').addEventListener('click', (e) => {
   load(target);
 });
 
+listEl.addEventListener('pointerdown', startPress);
+listEl.addEventListener('pointermove', (e) => {
+  if (!pressOrigin) return;
+  if (Math.abs(e.clientX - pressOrigin.x) > 10 || Math.abs(e.clientY - pressOrigin.y) > 10) cancelPress();
+});
+['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) =>
+  listEl.addEventListener(ev, cancelPress)
+);
+listEl.addEventListener('scroll', cancelPress, true);
+listEl.addEventListener('contextmenu', (e) => {
+  if (e.target.closest('.row')) e.preventDefault();
+});
+
 listEl.addEventListener('click', async (e) => {
+  const row = e.target.closest('.row');
+  if (!row) return;
+  if (row.dataset.id === lastLongPress.id && Date.now() - lastLongPress.at < 800) return;
+  if (selMode) {
+    toggleSel(row.dataset.id);
+    return;
+  }
   const starBtn = e.target.closest('[data-star]');
   if (starBtn) {
     e.stopPropagation();
     await toggleStar(starBtn.dataset.star);
     return;
   }
-  const row = e.target.closest('.row');
-  if (row) await openEmail(row.dataset.id);
+  await openEmail(row.dataset.id);
 });
 
 $('#btnBack').addEventListener('click', async () => {
@@ -793,6 +888,22 @@ $('#btnCloseCompose').addEventListener('click', closeCompose);
 $('#btnCancelCompose').addEventListener('click', closeCompose);
 $('#btnSend').addEventListener('click', () => submitCompose());
 $('#fDate').addEventListener('input', updateSendLabel);
+
+/* sélection */
+$('#selClose').addEventListener('click', exitSelection);
+$('#selRead').addEventListener('click', () => applySel(true));
+$('#selUnread').addEventListener('click', () => applySel(false));
+$('#selAll').addEventListener('click', () => {
+  if (sel.size >= state.emails.length) {
+    sel.clear();
+    render();
+    exitSelection();
+    return;
+  }
+  state.emails.forEach((m) => sel.add(String(m.id)));
+  render();
+  updateSelBar();
+});
 
 /* contacts */
 $('#btnCloseContacts').addEventListener('click', closeContacts);
@@ -915,6 +1026,7 @@ $('#btnCompose').addEventListener('click', () => {
 
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
+  if (selMode) return exitSelection();
   if ($('#contactSheet').classList.contains('is-open')) return closeContactSheet();
   if ($('#contactsPanel').classList.contains('is-open')) return closeContacts();
   if ($('#profileSheet').classList.contains('is-open')) return closeProfile();

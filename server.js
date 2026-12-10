@@ -645,6 +645,34 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { counts: badgeCounts(), now: nowISO() });
     }
 
+    if (p === '/api/emails/bulk' && req.method === 'POST') {
+      const b = await readBody(req);
+      const ids = (Array.isArray(b.ids) ? b.ids : [])
+        .map(Number)
+        .filter((n) => Number.isFinite(n))
+        .slice(0, 1000);
+      if (!ids.length) return json(res, 400, { error: 'aucun message sélectionné' });
+      const patch = b.patch || {};
+      const sets = [];
+      const values = [];
+      if ('is_read' in patch) {
+        sets.push('is_read = ?');
+        values.push(patch.is_read ? 1 : 0);
+      }
+      if ('is_starred' in patch) {
+        sets.push('is_starred = ?');
+        values.push(patch.is_starred ? 1 : 0);
+      }
+      if ('folder' in patch) {
+        sets.push('folder = ?');
+        values.push(patch.folder === 'trash' ? 'trash' : 'inbox');
+      }
+      if (!sets.length) return json(res, 400, { error: 'rien à mettre à jour' });
+      const stmt = db.prepare(`UPDATE emails SET ${sets.join(', ')} WHERE id = ?`);
+      for (const id of ids) stmt.run(...values, id);
+      return json(res, 200, { updated: ids.length, counts: badgeCounts() });
+    }
+
     if (p === '/api/emails' && req.method === 'POST') {
       const b = await readBody(req);
       if (!clean(b.sender_name).trim() || !clean(b.subject).trim()) {
