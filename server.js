@@ -289,7 +289,7 @@ function labelCounts(now) {
   `).all(now);
 }
 
-function listEmails(view, now = nowISO()) {
+function listEmails(view, now = nowISO(), includeUpcoming = false) {
   switch (view) {
     case 'scheduled':
     case 'snoozed':
@@ -320,9 +320,15 @@ function listEmails(view, now = nowISO()) {
       return db.prepare(`SELECT * FROM emails WHERE scheduled_at <= ? AND folder != 'trash' ORDER BY scheduled_at DESC`).all(now);
     case 'search':
       return db.prepare(`
-        SELECT emails.*, EXISTS(SELECT 1 FROM attachments WHERE email_id = emails.id) AS has_attachments
-        FROM emails WHERE scheduled_at <= ? ORDER BY scheduled_at DESC
-      `).all(now);
+        SELECT emails.*, scheduled_at > :now AS is_pending,
+               (SELECT json_group_array(name) FROM attachments WHERE email_id = emails.id) AS attachment_names
+        FROM emails
+        WHERE scheduled_at <= :now OR (:upcoming = 1 AND folder != 'trash')
+        ORDER BY scheduled_at DESC
+      `).all({ ':now': now, ':upcoming': includeUpcoming ? 1 : 0 }).map(({ attachment_names, ...email }) => {
+        const names = JSON.parse(attachment_names);
+        return { ...email, attachment_names: names, has_attachments: names.length ? 1 : 0 };
+      });
     default:
       return db
         .prepare(
@@ -623,7 +629,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, {
         view,
         now,
-        emails: withAvatars(listEmails(view, now)),
+        emails: withAvatars(listEmails(view, now, url.searchParams.get('upcoming') === '1')),
         counts: badgeCounts(now),
         labelCounts: labelCounts(now),
         profile: readProfile(),
