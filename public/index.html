@@ -198,10 +198,6 @@
     </form>
   </dialog>
 
-  <nav class="tabs" id="tabs">
-    <span class="tab is-active" id="viewTitle">Principale</span>
-  </nav>
-
   <div class="selbar" id="selBar">
     <button class="iconbtn" id="selClose" aria-label="Quitter la sélection">
       <svg viewBox="0 0 24 24"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2Z"/></svg>
@@ -230,9 +226,17 @@
   </div>
 
   <div class="list-frame">
-    <main class="list" id="list" aria-live="polite"></main>
+    <div class="list-scroll" id="listScroll">
+      <nav class="tabs" id="tabs">
+        <span class="tab is-active" id="viewTitle">Principale</span>
+      </nav>
+      <main class="list" id="list" aria-live="polite"></main>
+    </div>
     <div class="pull-refresh" id="pullRefresh" data-state="idle" aria-hidden="true">
-      <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.1 6.4M20 6.5V11h-4.5"/></svg>
+      <svg viewBox="0 0 24 24">
+        <path class="pull-refresh__arrow" d="M20 11a8 8 0 1 0-2.1 6.4m2.1-10.9V11h-4.5"/>
+        <circle class="pull-refresh__arc" cx="12" cy="12" r="8" pathLength="100"/>
+      </svg>
     </div>
   </div>
 

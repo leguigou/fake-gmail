@@ -6,6 +6,7 @@ services:
       PORT: 3000
       DATA_DIR: /data
       ACCESS_PIN: "${ACCESS_PIN:?Configurer ACCESS_PIN dans .env ou Dokploy}"
+      ACCESS_TRUSTED_PROXIES: "${ACCESS_TRUSTED_PROXIES:-}"
     volumes:
       - cinemail_data:/data
     expose:

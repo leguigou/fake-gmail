@@ -3,6 +3,7 @@
 const $ = (sel) => document.querySelector(sel);
 const app = $('#app');
 const listEl = $('#list');
+const listScroll = $('#listScroll');
 const toastEl = $('#toast');
 
 const AVATAR_COLORS = ['#1a73e8', '#c5221f', '#188038', '#e37400', '#8430ce', '#00838f', '#b3261e', '#5f6368'];
@@ -173,6 +174,7 @@ async function api(url, options = {}) {
     let msg = `Erreur ${res.status}`;
     try {
       const body = await res.json();
+      if (body.blocked) window.location.replace('/acces');
       if (body.error) msg = body.error;
     } catch {}
     throw new Error(msg);
@@ -220,7 +222,8 @@ function rowHTML(email) {
   const search = state.search;
   const pending = search ? Boolean(email.is_pending) : state.view === 'scheduled' || state.view === 'snoozed';
   const query = search?.query || '';
-  const preview = `<span class="row__preview">${highlightSearch(previewOf(email), query)}</span>`;
+  const snippet = previewOf(email) || (conversation?.attachmentCount ? '(aucun message)' : '');
+  const preview = `<span class="row__preview">${highlightSearch(snippet, query)}</span>`;
   const folder = pending ? (email.is_snoozed ? 'En attente' : 'Planifié')
     : ({ inbox: 'Boîte de réception', archive: 'Archives', trash: 'Corbeille' })[email.folder];
   const sender = count > 1 ? conversationSenders(conversation.senders) : email.sender_name;
@@ -238,7 +241,6 @@ function rowHTML(email) {
         ${search && folder
           ? `<div class="row__previewline">${preview}<span class="row__folder">${folder}</span></div>`
           : preview}
-        ${rowAttachmentChips(conversation?.attachments || [])}
       </div>
       <div class="row__meta">
         <div class="row__dateline">
@@ -253,6 +255,7 @@ function rowHTML(email) {
           ${email.is_starred ? STAR_FILLED : STAR_OUTLINE}
         </button>
       </div>
+      ${rowAttachmentChips(conversation)}
     </div>`;
 }
 
@@ -267,15 +270,25 @@ function conversationSenders(senders) {
   return names.length > 3 ? [names[0], '…', names.at(-1)].join(', ') : names.join(', ');
 }
 
-function rowAttachmentChips(files) {
-  if (!files.length) return '';
-  return `<div class="row__attachments">${files.map((file) => `<a class="row__attachment"
+function rowAttachmentIcon(name) {
+  if (/\.pdf$/i.test(name)) return '<span class="row__file-icon row__file-icon--pdf" aria-hidden="true">PDF</span>';
+  if (/\.(?:docx?|docm|dotx?|dotm)$/i.test(name)) {
+    return '<span class="row__file-icon row__file-icon--word" aria-hidden="true">W</span>';
+  }
+  return '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-paperclip"/></svg>';
+}
+
+function rowAttachmentChips(conversation) {
+  if (!conversation?.attachments.length) return '';
+  const { attachments, attachmentCount } = conversation;
+  const remaining = attachmentCount - attachments.length;
+  return `<div class="row__attachments">${attachments.map((file) => `<a class="row__attachment"
     href="/api/emails/${file.emailId}/attachments/${file.id}" download title="${escapeHTML(file.name)}">
-      ${/\.pdf$/i.test(file.name)
-        ? '<span class="row__pdf" aria-hidden="true">PDF</span>'
-        : '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-paperclip"/></svg>'}
+      ${rowAttachmentIcon(file.name)}
       <span class="row__filename">${escapeHTML(file.name)}</span>
-    </a>`).join('')}</div>`;
+    </a>`).join('')}${remaining > 0
+    ? `<button type="button" class="row__more-files" aria-label="Ouvrir le message pour voir ${remaining} fichier${remaining === 1 ? '' : 's'} de plus">+ ${remaining}</button>`
+    : ''}</div>`;
 }
 
 function mailboxRows(emails) {
@@ -455,7 +468,7 @@ function renderSearch() {
   }
   if (!ready) {
     listEl.innerHTML = failed
-      ? '<div class="empty"><strong>Recherche indisponible</strong>Tire la liste vers le bas pour réessayer.</div>'
+      ? `<div class="empty"><strong>Recherche indisponible</strong>${searchRetryButton()}</div>`
       : '<div class="empty">Recherche en cours…</div>';
     return;
   }
@@ -469,7 +482,21 @@ function renderSearch() {
   ).join('')}</ul>` : '';
   listEl.innerHTML = suggestions + (matches.length
     ? `<h2 class="search-results-title">${submitted ? 'Résultats' : 'Résultats rapides'}</h2>${mailboxRows(matches).map(rowHTML).join('')}`
-    : '<div class="empty"><strong>Aucun résultat</strong>Essaie un autre mot-clé ou ajuste les filtres.</div>');
+    : `<section class="search-empty">
+        <img src="/icons/search-empty.webp" width="146" height="146" alt="">
+        <h2>Aucune correspondance</h2>
+        <p>Effectuez une autre recherche</p>
+        ${searchRetryButton()}
+      </section>`);
+}
+
+function searchRetryButton() {
+  return `<button class="iconbtn search-retry" type="button" aria-label="Relancer la recherche">
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M20 11a8 8 0 1 0-2.1 6.4m2.1-10.9V11h-4.5" fill="none" stroke="currentColor"
+        stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+  </button>`;
 }
 
 function renderFolder() {
@@ -563,6 +590,8 @@ function navigate(view, title = null) {
   resetSearch();
   state.view = view;
   state.title = title;
+  listScroll.scrollTop = 0;
+  resetMailHeader();
   return load();
 }
 
@@ -1339,6 +1368,7 @@ function enterSelection(id) {
   selMode = true;
   if (id) sel.add(String(id));
   app.classList.add('is-selecting');
+  resetMailHeader();
   render();
   updateSelBar();
   if (navigator.vibrate) navigator.vibrate(12);
@@ -1348,6 +1378,7 @@ function exitSelection() {
   selMode = false;
   sel.clear();
   app.classList.remove('is-selecting');
+  resetMailHeader();
   render();
   updateSelBar();
 }
@@ -1407,17 +1438,22 @@ function cancelPress() {
 const drawer = $('#drawer');
 let drawerSwipe = null;
 
+function resetDrawerSwipe() {
+  drawerSwipe = null;
+  app.classList.remove('is-drawer-dragging');
+  app.style.removeProperty('--drawer-offset');
+  app.style.removeProperty('--drawer-opacity');
+}
+
 function setDrawer(open) {
   const menu = $('#btnMenu');
   const restoreFocus = drawer.contains(document.activeElement);
-  drawerSwipe = null;
-  drawer.classList.remove('is-dragging');
-  drawer.style.removeProperty('--drawer-offset');
+  resetDrawerSwipe();
   app.classList.toggle('is-drawer-open', open);
   menu.setAttribute('aria-expanded', String(open));
   drawer.inert = !open;
   if (open) (drawer.querySelector('[aria-current="true"]') || drawer.querySelector('button')).focus();
-  else if (restoreFocus) menu.focus();
+  else if (restoreFocus) menu.focus({ preventScroll: true });
 }
 
 $('#btnMenu').addEventListener('click', () => setDrawer(!app.classList.contains('is-drawer-open')));
@@ -1442,22 +1478,20 @@ drawer.addEventListener('pointermove', (event) => {
       return;
     }
     drawer.setPointerCapture(event.pointerId);
-    drawer.classList.add('is-dragging');
+    app.classList.add('is-drawer-dragging');
     drawerSwipe.dragging = true;
+    drawerSwipe.width = drawer.offsetWidth;
   }
-  drawerSwipe.distance = Math.max(0, left);
-  drawer.style.setProperty('--drawer-offset', `-${drawerSwipe.distance}px`);
+  drawerSwipe.distance = Math.max(0, Math.min(left, drawerSwipe.width));
+  app.style.setProperty('--drawer-offset', `${-drawerSwipe.distance}px`);
+  app.style.setProperty('--drawer-opacity', 1 - drawerSwipe.distance / drawerSwipe.width);
 });
 
 function finishDrawerSwipe(event) {
   if (drawerSwipe?.id !== event.pointerId) return;
   const close = event.type === 'pointerup' && drawerSwipe.distance >= 64;
-  drawerSwipe = null;
   if (close) setDrawer(false);
-  else {
-    drawer.classList.remove('is-dragging');
-    drawer.style.removeProperty('--drawer-offset');
-  }
+  else resetDrawerSwipe();
 }
 
 drawer.addEventListener('pointerup', finishDrawerSwipe);
@@ -1490,13 +1524,30 @@ listEl.addEventListener('pointermove', (e) => {
 ['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) =>
   listEl.addEventListener(ev, cancelPress)
 );
-listEl.addEventListener('scroll', cancelPress, true);
+listScroll.addEventListener('scroll', cancelPress);
 listEl.addEventListener('contextmenu', (e) => {
   if (e.target.closest('.row')) e.preventDefault();
 });
 
 listEl.addEventListener('click', async (e) => {
   if (e.target.closest('.row__attachment')) return;
+  if (state.search && e.target.closest('.search-retry')) {
+    const search = state.search;
+    search.ready = false;
+    search.failed = false;
+    renderSearch();
+    try {
+      await load();
+    } catch {
+      if (state.search !== search) return;
+      search.failed = true;
+      renderSearch();
+    }
+    if (state.search === search && document.activeElement === document.body) {
+      listEl.querySelector('.search-retry')?.focus({ preventScroll: true });
+    }
+    return;
+  }
   const suggestion = e.target.closest('[data-search-address]');
   if (suggestion && state.search && !selMode) {
     $('#search').value = suggestion.dataset.searchAddress;
@@ -1507,7 +1558,7 @@ listEl.addEventListener('click', async (e) => {
   if (bundle && !selMode) {
     try {
       await navigate('inbox', bundle.dataset.bundle);
-      listEl.scrollTop = 0;
+      listScroll.scrollTop = 0;
     } catch (err) {
       toast(err.message);
     }
@@ -1864,12 +1915,13 @@ function openSearch() {
   if (state.search) return;
   const search = {
     emails: [], filters: {}, query: '', ready: false, failed: false, submitted: false,
-    previousScroll: listEl.scrollTop,
+    previousScroll: listScroll.scrollTop,
   };
   state.search = search;
+  resetMailHeader();
   updateSearchControls();
   render();
-  listEl.scrollTop = 0;
+  listScroll.scrollTop = 0;
   load().catch(() => {
     if (state.search !== search) return;
     search.failed = true;
@@ -1882,7 +1934,8 @@ function closeSearch() {
   resetSearch();
   $('#btnMenu').focus({ preventScroll: true });
   render();
-  listEl.scrollTop = previousScroll;
+  listScroll.scrollTop = previousScroll;
+  resetMailHeader();
   load().catch((err) => toast(err.message));
 }
 
@@ -1892,7 +1945,7 @@ function updateSearchQuery(submitted = false) {
   state.search.submitted = submitted;
   updateSearchControls();
   renderSearch();
-  listEl.scrollTop = 0;
+  listScroll.scrollTop = 0;
 }
 
 function submitSearch() {
@@ -1931,7 +1984,7 @@ function setSearchFilter(key, value, close = false) {
     });
   }
   renderSearch();
-  listEl.scrollTop = 0;
+  listScroll.scrollTop = 0;
 }
 
 function pickerCheckbox(value, label, icon, selected, attachment) {
@@ -2106,6 +2159,31 @@ $('#searchFilterCancel').addEventListener('click', () => filterDialog.close());
 
 /* ---------------------------------------------- rafraîchissement doux */
 
+const mailHeader = $('.topbar');
+let lastMailScroll = 0;
+let hiddenHeader = 0;
+
+function setMailHeader(hidden) {
+  if (hidden === hiddenHeader) return;
+  hiddenHeader = hidden;
+  mailHeader.style.setProperty('--mail-header-offset', `${-hidden}px`);
+}
+
+function resetMailHeader() {
+  setMailHeader(0);
+  lastMailScroll = Math.max(0, listScroll.scrollTop);
+}
+
+listScroll.addEventListener('scroll', () => {
+  if (state.search || selMode) return;
+  const top = Math.max(0, listScroll.scrollTop);
+  const delta = top - lastMailScroll;
+  setMailHeader(Math.max(0, Math.min(hiddenHeader + delta, mailHeader.offsetHeight, top)));
+  lastMailScroll = Math.max(0, listScroll.scrollTop);
+}, { passive: true });
+
+mailHeader.addEventListener('focusin', resetMailHeader);
+
 function refreshMail() {
   return load({ refresh: true }).catch(() => {});
 }
@@ -2119,9 +2197,12 @@ let refreshing = false;
 
 function showPull(distance, state = 'idle') {
   const progress = Math.min(distance / PULL_THRESHOLD, 1);
-  pullRefresh.style.setProperty('--pull-offset', `${Math.min(distance * .52, 64)}px`);
-  pullRefresh.style.setProperty('--pull-angle', `${progress * 300}deg`);
-  pullRefresh.style.setProperty('--pull-opacity', Math.min(1, progress * 1.8));
+  const released = state === 'loading' || state === 'done';
+  const offset = released ? 32 : Math.min(distance * .72, 88) - 40;
+  pullRefresh.style.setProperty('--pull-offset', `${offset}px`);
+  pullRefresh.style.setProperty('--pull-angle', `${Math.min(distance * 3.6, 480)}deg`);
+  pullRefresh.style.setProperty('--pull-opacity', state === 'done' ? 0 : Math.min(1, progress * 3));
+  pullRefresh.style.setProperty('--pull-arrow-opacity', progress);
   pullRefresh.dataset.state = state;
 }
 
@@ -2141,7 +2222,7 @@ async function refreshFromPull() {
   refreshing = true;
   listEl.setAttribute('aria-busy', 'true');
   showPull(PULL_THRESHOLD, 'loading');
-  const feedback = new Promise((resolve) => setTimeout(resolve, 420));
+  const feedback = new Promise((resolve) => setTimeout(resolve, 500));
   try {
     await load({ refresh: true });
   } catch {
@@ -2149,14 +2230,14 @@ async function refreshFromPull() {
   } finally {
     await feedback;
     listEl.removeAttribute('aria-busy');
-    showPull(0);
+    showPull(PULL_THRESHOLD, 'done');
     refreshing = false;
   }
 }
 
-listEl.addEventListener('touchstart', (event) => {
+listScroll.addEventListener('touchstart', (event) => {
   if (event.touches.length !== 1) return cancelPull();
-  if (refreshing || selMode || listEl.scrollTop > 0) return;
+  if (refreshing || state.search || selMode || listScroll.scrollTop > 0) return;
   const [finger] = event.touches;
   const listeners = new AbortController();
   const { target } = event;
@@ -2172,14 +2253,14 @@ listEl.addEventListener('touchstart', (event) => {
 function movePull(event) {
   if (!pull) return;
   const [finger] = event.touches;
-  if (event.touches.length !== 1 || finger.identifier !== pull.id || selMode || !event.cancelable) {
+  if (event.touches.length !== 1 || finger.identifier !== pull.id || state.search || selMode || !event.cancelable) {
     return cancelPull();
   }
   const dx = Math.abs(finger.clientX - pull.x);
   const dy = finger.clientY - pull.y;
   if (!pull.dragging) {
     if (Math.max(dx, Math.abs(dy)) < 6) return;
-    if (dy <= dx || listEl.scrollTop > 0) return cancelPull();
+    if (dy <= dx || listScroll.scrollTop > 0) return cancelPull();
     cancelPress();
     pull.dragging = true;
   }
@@ -2196,7 +2277,7 @@ function finishPull(event) {
   else showPull(0);
 }
 
-listEl.addEventListener('touchmove', movePull, { passive: false });
+listScroll.addEventListener('touchmove', movePull, { passive: false });
 
 setInterval(refreshMail, 20_000);
 document.addEventListener('visibilitychange', () => {
