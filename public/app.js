@@ -363,7 +363,7 @@ function addressOptions(emails, query = '', role = '') {
 function renderSearch() {
   const { query, filters, ready, failed, submitted } = state.search;
   if (!query && !Object.values(filters).some(Boolean)) {
-    listEl.innerHTML = '<div class="empty">Recherche par mot-clé ou avec les filtres.</div>';
+    listEl.replaceChildren();
     return;
   }
   if (!ready) {
@@ -1447,6 +1447,7 @@ function updateSearchControls() {
   app.classList.toggle('is-searching', Boolean(search));
   $('#btnSearchBack').hidden = !search;
   $('#btnSearchClear').hidden = !search || !searchInput.value;
+  $('#searchMic').hidden = !search || Boolean(searchInput.value);
   searchFilters.hidden = !search;
   if (!search) return;
   for (const button of searchFilters.querySelectorAll('[data-search-filter]')) {
