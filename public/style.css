@@ -821,12 +821,12 @@ button { cursor: pointer; }
 
 .row__check { display: none; width: 40px; height: 40px; place-items: center; }
 .row__check span {
-  width: 22px; height: 22px;
+  width: 40px; height: 40px;
   border-radius: 50%;
   background: #377aff;
   display: grid; place-items: center;
 }
-.row__check svg { width: 15px; height: 15px; fill: #fff; }
+.row__check svg { width: 22px; height: 22px; fill: #fff; }
 .row.is-selected { background: #dce2fa; }
 .row.is-selected .row__avatar { display: none; }
 .row.is-selected .row__check { display: grid; }
