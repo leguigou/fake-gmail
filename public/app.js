@@ -15,6 +15,7 @@ const state = {
   query: '',
   me: 'camille@atelier-lumiere.fr',
   profile: { name: 'Camille Aubert', email: 'camille@atelier-lumiere.fr', initials: 'CA', color: '#3f4757', photo: '' },
+  contacts: [],
 };
 
 const TEMPLATES = [
@@ -166,14 +167,39 @@ async function api(url, options = {}) {
 const STAR_OUTLINE = `<svg viewBox="0 0 24 24"><path d="M22 9.24l-7.19-.62L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21 12 17.27 18.18 21l-1.63-7.03L22 9.24ZM12 15.4l-3.76 2.27 1-4.28-3.32-2.88 4.38-.38L12 6.1l1.71 4.04 4.38.38-3.32 2.88 1 4.28L12 15.4Z"/></svg>`;
 const STAR_FILLED = `<svg viewBox="0 0 24 24"><path d="M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21 12 17.27Z"/></svg>`;
 
-const CHEV = `<svg class="chev" viewBox="0 0 24 24"><path d="M9.2 5.6 15.6 12l-6.4 6.4z"/></svg>`;
+const CHEV = `<svg class="chev" viewBox="0 0 24 24"><path d="M7 5.5 18 12 7 18.5 11 12Z"/></svg>`;
+const PERSON_SVG = `<svg viewBox="0 0 24 24"><path d="M12 12a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9Zm0 2c-4.42 0-8 2.02-8 4.5V20h16v-1.5c0-2.48-3.58-4.5-8-4.5Z"/></svg>`;
+
+function avatarInner(avatar) {
+  const a = avatar || { kind: 'none' };
+  if (a.kind === 'photo') return { cls: 'avatar--photo', html: `<img src="${a.photo}" alt="">`, style: '' };
+  if (a.kind === 'letter') {
+    return { cls: '', html: escapeHTML(a.letter || '?'), style: `background:${a.color || '#5f6368'}` };
+  }
+  return { cls: 'avatar--person', html: PERSON_SVG, style: '' };
+}
+
+function avatarHTML(avatar, cls = '') {
+  const v = avatarInner(avatar);
+  return `<div class="${cls} ${v.cls}" style="${v.style}">${v.html}</div>`;
+}
+
+function applyAvatar(el, avatar) {
+  if (!el) return;
+  const v = avatarInner(avatar);
+  el.className = el.className.split(' ').filter((c) => !c.startsWith('avatar--')).join(' ');
+  if (v.cls) el.classList.add(v.cls);
+  el.innerHTML = v.html;
+  el.style.background = v.style ? v.style.replace('background:', '') : '';
+  el.style.backgroundImage = '';
+}
 
 function rowHTML(email) {
   const unread = !email.is_read;
   const dateIso = email.scheduled_at;
   return `
     <div class="row ${unread ? 'is-unread' : ''}" data-id="${email.id}">
-      <div class="row__avatar" style="background:${colorFor(email.sender_name)}">${initials(email.sender_name)}</div>
+      ${avatarHTML(email.avatar, 'row__avatar')}
       <div class="row__body">
         <div class="row__nameline">
           ${CHEV}
@@ -281,9 +307,8 @@ async function openEmail(id) {
   state.current = email;
   state.counts = data.counts;
 
-  const av = $('#readAvatar');
-  av.textContent = initials(email.sender_name);
-  av.style.background = colorFor(email.sender_name);
+  applyAvatar($('#readAvatar'), email.avatar);
+  $('#readAvatar').dataset.contactId = (email.avatar && email.avatar.contactId) || '';
 
   $('#readSubject').textContent = email.subject || '(sans objet)';
   $('#readSender').textContent = email.sender_name;
@@ -335,6 +360,165 @@ async function patchCurrent(payload) {
 
 /* --------------------------------------------------------------- compose */
 
+/* -------------------------------------------------------------- contacts */
+
+let editingContact = null;
+let contactQuery = '';
+
+async function openContacts() {
+  app.classList.remove('is-drawer-open');
+  $('#contactsPanel').classList.add('is-open');
+  $('#contactSearch').value = '';
+  contactQuery = '';
+  try {
+    await refreshContacts();
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+function closeContacts() {
+  $('#contactsPanel').classList.remove('is-open');
+}
+
+async function refreshContacts() {
+  const { contacts } = await api('/api/contacts');
+  state.contacts = contacts;
+  renderContacts();
+}
+
+function renderContacts() {
+  const q = contactQuery.trim().toLowerCase();
+  const list = state.contacts.filter(
+    (c) => !q || `${c.name} ${c.email}`.toLowerCase().includes(q)
+  );
+  if (!list.length) {
+    $('#contactList').innerHTML = `<div class="empty"><strong>Aucun contact</strong>Ajoute un contact avec le bouton + en haut.</div>`;
+    return;
+  }
+  $('#contactList').innerHTML = list
+    .map(
+      (c) => `
+    <button class="contactrow" data-contact="${c.id}">
+      ${avatarHTML(c.avatar, 'contactrow__avatar')}
+      <span class="contactrow__body">
+        <span class="contactrow__name">${escapeHTML(c.name)}</span>
+        <span class="contactrow__mail">${escapeHTML(c.email || '—')}</span>
+      </span>
+    </button>`
+    )
+    .join('');
+}
+
+function contactPhotoUrl(c) {
+  if (c.pendingPhoto) return c.pendingPhoto;
+  if (c.photo) return `/media/${c.photo}`;
+  return '';
+}
+
+function applyContactPreview() {
+  const el = $('#contactPreview');
+  const c = editingContact || {};
+  const photo = contactPhotoUrl(c);
+  el.className = 'avatar profile__avatar';
+  el.style.background = '';
+  if (c.style === 'photo' && photo) {
+    el.innerHTML = `<img src="${photo}" alt="">`;
+  } else if (c.style === 'icon') {
+    el.classList.add('avatar--person');
+    el.innerHTML = PERSON_SVG;
+  } else {
+    el.style.background = c.color || '#5f6368';
+    el.textContent = (c.name || '?').trim().charAt(0).toUpperCase() || '?';
+  }
+  for (const tab of document.querySelectorAll('#contactStyle .styletab')) {
+    tab.classList.toggle('is-active', tab.dataset.style === c.style);
+  }
+  $('#contactColorsRow').style.display = c.style === 'letter' ? '' : 'none';
+}
+
+function renderContactSwatches() {
+  const c = editingContact || {};
+  $('#contactSwatches').innerHTML = SWATCHES.map(
+    (col) =>
+      `<button class="swatch ${col.toLowerCase() === (c.color || '').toLowerCase() ? 'is-active' : ''}"
+        data-ccolor="${col}" style="background:${col}" aria-label="Couleur ${col}"></button>`
+  ).join('');
+}
+
+function openContactSheet(contact) {
+  editingContact = contact
+    ? { ...contact, pendingPhoto: '' }
+    : { id: null, name: '', email: '', style: 'letter', color: SWATCHES[0], photo: '', pendingPhoto: '' };
+  $('#contactTitle').textContent = contact ? 'Modifier le contact' : 'Nouveau contact';
+  $('#cName').value = editingContact.name || '';
+  $('#cEmail').value = editingContact.email || '';
+  $('#btnDeleteContact').style.display = contact ? '' : 'none';
+  renderContactSwatches();
+  applyContactPreview();
+  $('#contactSheet').classList.add('is-open');
+}
+
+function closeContactSheet() {
+  $('#contactSheet').classList.remove('is-open');
+  editingContact = null;
+}
+
+async function saveContact() {
+  const c = editingContact;
+  if (!c) return;
+  const name = $('#cName').value.trim();
+  if (!name) return toast('Il manque le nom');
+  const body = JSON.stringify({
+    name,
+    email: $('#cEmail').value.trim(),
+    color: c.color,
+    style: c.style,
+  });
+  try {
+    let saved;
+    if (c.id) {
+      saved = (await api(`/api/contacts/${c.id}`, { method: 'PATCH', body })).contact;
+    } else {
+      saved = (await api('/api/contacts', { method: 'POST', body })).contact;
+    }
+    if (c.pendingPhoto && saved) {
+      saved = (
+        await api(`/api/contacts/${saved.id}/photo`, {
+          method: 'POST',
+          body: JSON.stringify({ data: c.pendingPhoto }),
+        })
+      ).contact;
+    }
+    closeContactSheet();
+    await refreshContacts();
+    await load(state.view);
+    toast('Contact enregistré');
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+async function deleteContact() {
+  const c = editingContact;
+  if (!c || !c.id) return;
+  if (!confirm(`Supprimer « ${c.name} » ? Les e-mails de ce contact perdront son avatar.`)) return;
+  try {
+    await api(`/api/contacts/${c.id}`, { method: 'DELETE' });
+    closeContactSheet();
+    await refreshContacts();
+    await load(state.view);
+    toast('Contact supprimé');
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+async function openContactById(id) {
+  const { contact } = await api(`/api/contacts/${id}`);
+  openContactSheet(contact);
+}
+
 /* ---------------------------------------------------------------- profil */
 
 const SWATCHES = [
@@ -345,7 +529,7 @@ let selectedColor = '#3f4757';
 
 function applyProfile() {
   const p = state.profile || {};
-  const label = p.initials || initials(p.name || '');
+  const label = p.initials || initials(p.name || '').slice(0, 1);
   for (const el of [$('#meAvatar'), $('#drawerAvatar'), $('#profilePreview')]) {
     if (!el) continue;
     el.style.background = p.color || '#3f4757';
@@ -523,6 +707,10 @@ $('#drawer').addEventListener('click', (e) => {
   if (!item) return;
   app.classList.remove('is-drawer-open');
   const target = item.dataset.drawer;
+  if (target === 'contacts') {
+    openContacts();
+    return;
+  }
   if (target.startsWith('label:')) {
     const label = target.slice(6);
     state.query = '';
@@ -606,6 +794,73 @@ $('#btnCancelCompose').addEventListener('click', closeCompose);
 $('#btnSend').addEventListener('click', () => submitCompose());
 $('#fDate').addEventListener('input', updateSendLabel);
 
+/* contacts */
+$('#btnCloseContacts').addEventListener('click', closeContacts);
+$('#btnNewContact').addEventListener('click', () => openContactSheet(null));
+$('#contactSearch').addEventListener('input', (e) => {
+  contactQuery = e.target.value;
+  renderContacts();
+});
+$('#contactList').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-contact]');
+  if (btn) openContactById(btn.dataset.contact).catch((err) => toast(err.message));
+});
+$('#btnCloseContact').addEventListener('click', closeContactSheet);
+$('#btnDeleteContact').addEventListener('click', deleteContact);
+$('#btnSaveContact').addEventListener('click', saveContact);
+$('#contactPreview').addEventListener('click', () => {
+  if (editingContact) $('#contactFile').click();
+});
+$('#contactFile').addEventListener('change', async (e) => {
+  const file = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if (!file || !editingContact) return;
+  try {
+    const data = await shrinkImage(file, 512);
+    if (editingContact.id) {
+      const { contact } = await api(`/api/contacts/${editingContact.id}/photo`, {
+        method: 'POST',
+        body: JSON.stringify({ data }),
+      });
+      editingContact = { ...contact, pendingPhoto: '' };
+      await refreshContacts();
+      await load(state.view);
+    } else {
+      editingContact.pendingPhoto = data;
+      editingContact.style = 'photo';
+    }
+    applyContactPreview();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+$('#contactStyle').addEventListener('click', (e) => {
+  const tab = e.target.closest('.styletab');
+  if (!tab || !editingContact) return;
+  if (tab.dataset.style === 'photo' && !contactPhotoUrl(editingContact)) {
+    $('#contactFile').click();
+    return;
+  }
+  editingContact.style = tab.dataset.style;
+  applyContactPreview();
+});
+$('#contactSwatches').addEventListener('click', (e) => {
+  const sw = e.target.closest('[data-ccolor]');
+  if (!sw || !editingContact) return;
+  editingContact.color = sw.dataset.ccolor;
+  renderContactSwatches();
+  applyContactPreview();
+});
+$('#cName').addEventListener('input', (e) => {
+  if (!editingContact) return;
+  editingContact.name = e.target.value;
+  applyContactPreview();
+});
+$('#readAvatar').addEventListener('click', () => {
+  const id = $('#readAvatar').dataset.contactId;
+  if (id) openContactById(id).catch((err) => toast(err.message));
+});
+
 /* profil */
 $('#meAvatar').addEventListener('click', openProfile);
 $('#drawerAvatar').addEventListener('click', () => {
@@ -660,6 +915,8 @@ $('#btnCompose').addEventListener('click', () => {
 
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
+  if ($('#contactSheet').classList.contains('is-open')) return closeContactSheet();
+  if ($('#contactsPanel').classList.contains('is-open')) return closeContacts();
   if ($('#profileSheet').classList.contains('is-open')) return closeProfile();
   if ($('#compose').classList.contains('is-open')) return closeCompose();
   if ($('#readPanel').classList.contains('is-open')) return closeRead();

@@ -35,7 +35,86 @@ db.exec(`
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS contacts (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT    NOT NULL,
+    email      TEXT    NOT NULL DEFAULT '',
+    color      TEXT    NOT NULL DEFAULT '',
+    photo      TEXT    NOT NULL DEFAULT '',
+    style      TEXT    NOT NULL DEFAULT 'letter',
+    created_at TEXT    NOT NULL
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_contacts_email ON contacts (lower(email)) WHERE email <> '';
 `);
+
+/* -------------------------------------------------------------- contacts */
+
+const AVATAR_COLORS = ['#1a73e8', '#c5221f', '#188038', '#e37400', '#8430ce', '#00838f', '#b3261e', '#5f6368'];
+
+function colorFor(name) {
+  let h = 0;
+  for (const ch of String(name || '')) h = (h * 31 + ch.charCodeAt(0)) % 9973;
+  return AVATAR_COLORS[h % AVATAR_COLORS.length];
+}
+
+function firstLetter(name) {
+  const m = String(name || '').match(/[a-zà-ÿ]/i);
+  return m ? m[0].toUpperCase() : '?';
+}
+
+function findContact(email, name) {
+  const mail = String(email || '').trim().toLowerCase();
+  const nom = String(name || '').trim().toLowerCase();
+  if (mail) {
+    const byMail = db.prepare('SELECT * FROM contacts WHERE lower(email) = ?').get(mail);
+    if (byMail) return byMail;
+  }
+  if (nom) return db.prepare('SELECT * FROM contacts WHERE lower(name) = ?').get(nom);
+  return null;
+}
+
+function ensureContact(name, email) {
+  const existing = findContact(email, name);
+  if (existing) {
+    if (!existing.email && email) db.prepare('UPDATE contacts SET email = ? WHERE id = ?').run(email, existing.id);
+    return existing;
+  }
+  const info = db
+    .prepare(`INSERT INTO contacts (name, email, color, photo, style, created_at) VALUES (?, ?, ?, '', 'letter', ?)`)
+    .run(String(name || 'Contact').trim(), String(email || '').trim(), colorFor(name), nowISO());
+  return db.prepare('SELECT * FROM contacts WHERE id = ?').get(Number(info.lastInsertRowid));
+}
+
+function contactAvatar(c) {
+  if (!c) return { kind: 'none' };
+  const id = c.id;
+  if (c.style === 'icon') return { kind: 'icon', contactId: id };
+  if (c.photo && /^contact-[a-z0-9-]+\.(png|jpg|webp)$/i.test(c.photo)) {
+    return { kind: 'photo', photo: `/media/${c.photo}`, contactId: id };
+  }
+  return { kind: 'letter', letter: firstLetter(c.name), color: c.color || colorFor(c.name), contactId: id };
+}
+
+function withAvatars(rows) {
+  return rows.map((r) => ({
+    ...r,
+    avatar: contactAvatar(findContact(r.sender_email, r.sender_name)),
+  }));
+}
+
+function seedContactsFromEmails() {
+  const rows = db.prepare('SELECT DISTINCT sender_name, sender_email FROM emails').all();
+  let created = 0;
+  for (const r of rows) {
+    if (!r.sender_name) continue;
+    if (!findContact(r.sender_email, r.sender_name)) {
+      ensureContact(r.sender_name, r.sender_email);
+      created += 1;
+    }
+  }
+  if (created) console.log('[contacts] %d contacts créés', created);
+}
+
 
 /* --------------------------------------------------------------- profile */
 
@@ -67,11 +146,7 @@ function initialsFrom(name) {
     .trim()
     .split(/[\s-]+/)
     .filter((w) => w && !/^(de|du|des|la|le|les|et|and|the|of|&)$/i.test(w));
-  return (parts.length ? parts : ['?'])
-    .slice(0, 2)
-    .map((w) => w[0])
-    .join('')
-    .toUpperCase();
+  return (parts.length ? parts[0] : '?').charAt(0).toUpperCase();
 }
 
 function readProfile() {
@@ -96,6 +171,17 @@ function deleteAvatars(keep = '') {
     if (AVATAR_RE.test(f) && f !== keep) {
       try {
         fs.unlinkSync(path.join(avatarDir(), f));
+      } catch {}
+    }
+  }
+}
+
+function deleteContactPhotos(id) {
+  const prefix = `contact-${id}-`;
+  for (const f of fs.readdirSync(DATA_DIR)) {
+    if (f.startsWith(prefix) && /\.(png|jpg|webp)$/i.test(f)) {
+      try {
+        fs.unlinkSync(path.join(DATA_DIR, f));
       } catch {}
     }
   }
@@ -355,6 +441,7 @@ Camille`,
 }
 
 seedIfEmpty();
+seedContactsFromEmails();
 
 /* --------------------------------------------------------------- routing */
 
@@ -403,7 +490,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, {
         view,
         now: nowISO(),
-        emails: listEmails(view),
+        emails: withAvatars(listEmails(view)),
         counts: badgeCounts(),
         profile: readProfile(),
       });
@@ -445,7 +532,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { profile: readProfile() });
     }
 
-    const media = p.match(/^\/media\/(avatar-[a-z0-9]+\.(?:png|jpg|webp))$/i);
+    const media = p.match(/^\/media\/((?:avatar|contact)-[a-z0-9-]+\.(?:png|jpg|webp))$/i);
     if (media && req.method === 'GET') {
       const file = path.join(DATA_DIR, media[1]);
       if (!fs.existsSync(file)) return json(res, 404, { error: 'introuvable' });
@@ -454,6 +541,104 @@ const server = http.createServer(async (req, res) => {
         'cache-control': 'public, max-age=31536000, immutable',
       });
       return res.end(fs.readFileSync(file));
+    }
+
+    /* ------------------------------------------------------------ contacts */
+
+    if (p === '/api/contacts' && req.method === 'GET') {
+      const rows = db.prepare('SELECT * FROM contacts ORDER BY lower(name)').all();
+      return json(res, 200, {
+        contacts: rows.map((c) => ({ ...c, avatar: contactAvatar(c) })),
+      });
+    }
+
+    if (p === '/api/contacts' && req.method === 'POST') {
+      const b = await readBody(req);
+      const name = clean(b.name, 80).trim();
+      if (!name) return json(res, 400, { error: 'nom requis' });
+      const email = clean(b.email, 160).trim();
+      if (findContact(email, name)) return json(res, 409, { error: 'ce contact existe déjà' });
+      const c = ensureContact(name, email);
+      if (b.color && /^#[0-9a-f]{6}$/i.test(b.color)) {
+        db.prepare('UPDATE contacts SET color = ? WHERE id = ?').run(String(b.color).toLowerCase(), c.id);
+      }
+      const fresh = db.prepare('SELECT * FROM contacts WHERE id = ?').get(c.id);
+      return json(res, 201, { contact: { ...fresh, avatar: contactAvatar(fresh) } });
+    }
+
+    const cm = p.match(/^\/api\/contacts\/(\d+)$/);
+    if (cm) {
+      const id = Number(cm[1]);
+      const contact = db.prepare('SELECT * FROM contacts WHERE id = ?').get(id);
+      if (!contact) return json(res, 404, { error: 'contact introuvable' });
+
+      if (req.method === 'GET') {
+        return json(res, 200, { contact: { ...contact, avatar: contactAvatar(contact) } });
+      }
+
+      if (req.method === 'PATCH') {
+        const b = await readBody(req);
+        const sets = [];
+        const values = [];
+        if ('name' in b) {
+          const name = clean(b.name, 80).trim();
+          if (!name) return json(res, 400, { error: 'nom requis' });
+          sets.push('name = ?');
+          values.push(name);
+        }
+        if ('email' in b) {
+          sets.push('email = ?');
+          values.push(clean(b.email, 160).trim());
+        }
+        if ('color' in b && /^#[0-9a-f]{6}$/i.test(b.color)) {
+          sets.push('color = ?');
+          values.push(String(b.color).toLowerCase());
+        }
+        if ('style' in b && ['letter', 'icon', 'photo'].includes(b.style)) {
+          sets.push('style = ?');
+          values.push(b.style);
+        }
+        if (!sets.length) return json(res, 400, { error: 'rien à mettre à jour' });
+        values.push(id);
+        db.prepare(`UPDATE contacts SET ${sets.join(', ')} WHERE id = ?`).run(...values);
+        const fresh = db.prepare('SELECT * FROM contacts WHERE id = ?').get(id);
+        return json(res, 200, { contact: { ...fresh, avatar: contactAvatar(fresh) } });
+      }
+
+      if (req.method === 'DELETE') {
+        deleteContactPhotos(id);
+        db.prepare('DELETE FROM contacts WHERE id = ?').run(id);
+        return json(res, 200, { deleted: true });
+      }
+    }
+
+    const cphoto = p.match(/^\/api\/contacts\/(\d+)\/photo$/);
+    if (cphoto) {
+      const id = Number(cphoto[1]);
+      const contact = db.prepare('SELECT * FROM contacts WHERE id = ?').get(id);
+      if (!contact) return json(res, 404, { error: 'contact introuvable' });
+
+      if (req.method === 'POST') {
+        const b = await readBody(req);
+        const m = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(String(b.data || ''));
+        if (!m) return json(res, 400, { error: 'image invalide (png, jpeg ou webp)' });
+        const ext = m[1] === 'jpeg' ? 'jpg' : m[1];
+        const buf = Buffer.from(m[2], 'base64');
+        if (buf.length > 3_000_000) return json(res, 413, { error: 'image trop lourde (3 Mo max)' });
+        deleteContactPhotos(id);
+        const file = `contact-${id}-${Date.now().toString(36)}.${ext}`;
+        fs.writeFileSync(path.join(DATA_DIR, file), buf);
+        db.prepare("UPDATE contacts SET photo = ?, style = 'photo' WHERE id = ?").run(file, id);
+        const fresh = db.prepare('SELECT * FROM contacts WHERE id = ?').get(id);
+        return json(res, 200, { contact: { ...fresh, avatar: contactAvatar(fresh) } });
+      }
+
+      if (req.method === 'DELETE') {
+        deleteContactPhotos(id);
+        db.prepare("UPDATE contacts SET photo = '', style = 'letter' WHERE id = ?").run(id);
+        const fresh = db.prepare('SELECT * FROM contacts WHERE id = ?').get(id);
+        return json(res, 200, { contact: { ...fresh, avatar: contactAvatar(fresh) } });
+      }
     }
 
     if (p === '/api/counts' && req.method === 'GET') {
@@ -484,8 +669,9 @@ const server = http.createServer(async (req, res) => {
           b.verified ? 1 : 0,
           nowISO()
         );
+      ensureContact(clean(b.sender_name, 120).trim(), clean(b.sender_email, 160).trim());
       const email = getEmail(Number(info.lastInsertRowid));
-      return json(res, 201, { email, counts: badgeCounts() });
+      return json(res, 201, { email: withAvatars([email])[0], counts: badgeCounts() });
     }
 
     const m = p.match(/^\/api\/emails\/(\d+)$/);
@@ -497,7 +683,7 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'GET') {
         if (!email.is_read) db.prepare('UPDATE emails SET is_read = 1 WHERE id = ?').run(id);
         return json(res, 200, {
-          email: { ...email, is_read: 1 },
+          email: withAvatars([{ ...email, is_read: 1 }])[0],
           counts: badgeCounts(),
         });
       }
