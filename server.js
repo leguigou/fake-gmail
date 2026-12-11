@@ -26,6 +26,10 @@ const MAX_FILE_BYTES = 10 * 1024 ** 2;
 const MAX_ATTACHMENT_BYTES = 20 * 1024 ** 2;
 const MAX_ATTACHMENTS = 10;
 const MAX_EMAIL_REQUEST_BYTES = Math.ceil(MAX_ATTACHMENT_BYTES * 4 / 3) + 1_000_000;
+const DEFAULT_LABELS = [
+  'Boîte de réception', 'Bande annonce', 'Achats', 'Promotions', 'Réseaux sociaux',
+  'Notifications', 'Famille', 'Avocat', 'Important', 'Déplacement', 'Envoyés', 'Brouillons', 'Tournage',
+];
 const trustedProxies = new BlockList();
 for (const entry of (process.env.ACCESS_TRUSTED_PROXIES || '').split(',').map((value) => value.trim()).filter(Boolean)) {
   const [address, prefix, extra] = entry.split('/');
@@ -52,6 +56,7 @@ db.exec(`
     subject      TEXT    NOT NULL DEFAULT '',
     body         TEXT    NOT NULL DEFAULT '',
     label        TEXT    NOT NULL DEFAULT 'Boîte de réception',
+    extra_labels TEXT    NOT NULL DEFAULT '[]',
     folder       TEXT    NOT NULL DEFAULT 'inbox',
     scheduled_at TEXT    NOT NULL,
     is_snoozed   INTEGER NOT NULL DEFAULT 0,
@@ -76,6 +81,10 @@ db.exec(`
     ip TEXT PRIMARY KEY,
     failures INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS labels (
+    name_key TEXT PRIMARY KEY,
+    name TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS contacts (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     name       TEXT    NOT NULL,
@@ -89,6 +98,9 @@ db.exec(`
 `);
 if (!db.prepare('PRAGMA table_info(emails)').all().some((column) => column.name === 'is_snoozed')) {
   db.exec('ALTER TABLE emails ADD COLUMN is_snoozed INTEGER NOT NULL DEFAULT 0');
+}
+if (!db.prepare('PRAGMA table_info(emails)').all().some((column) => column.name === 'extra_labels')) {
+  db.exec("ALTER TABLE emails ADD COLUMN extra_labels TEXT NOT NULL DEFAULT '[]'");
 }
 if (!db.prepare('PRAGMA table_info(emails)').all().some((column) => column.name === 'thread_id')) {
   db.exec('BEGIN');
@@ -188,9 +200,13 @@ function contactAvatar(c) {
   return { kind: 'letter', letter: firstLetter(c.name), color: c.color || colorFor(c.name), contactId: id };
 }
 
+function withLabels({ extra_labels, ...email }) {
+  return { ...email, labels: [email.label, ...JSON.parse(extra_labels ?? '[]')].filter(Boolean) };
+}
+
 function withAvatars(rows) {
   return rows.map((r) => ({
-    ...r,
+    ...withLabels(r),
     avatar: contactAvatar(findContact(r.sender_email, r.sender_name)),
   }));
 }
@@ -442,13 +458,49 @@ function badgeCounts(now = nowISO()) {
 
 function labelCounts(now) {
   return db.prepare(`
-    SELECT label, COUNT(*) AS total,
-           SUM(CASE WHEN folder = 'inbox' AND is_read = 0 THEN 1 ELSE 0 END) AS inbox_unread
-    FROM emails
-    WHERE folder != 'trash' AND scheduled_at <= ?
-    GROUP BY label
-    ORDER BY label
-  `).all(now);
+    WITH defaults(name) AS (SELECT value FROM json_each(:defaults)),
+         assigned AS (
+           SELECT value AS label, folder, scheduled_at, is_read
+           FROM emails, json_each(json_insert(extra_labels, '$[#]', label))
+         ),
+         names(name) AS (
+           SELECT name FROM defaults
+           UNION SELECT name FROM labels
+           UNION SELECT label FROM assigned WHERE label <> ''
+         ),
+         counts AS (
+           SELECT label, COUNT(*) AS total,
+                  SUM(CASE WHEN folder = 'inbox' AND is_read = 0 THEN 1 ELSE 0 END) AS inbox_unread
+           FROM assigned
+           WHERE folder != 'trash' AND scheduled_at <= :now
+           GROUP BY label
+         )
+    SELECT names.name AS label, COALESCE(counts.total, 0) AS total,
+           COALESCE(counts.inbox_unread, 0) AS inbox_unread,
+           defaults.name IS NULL AS custom
+    FROM names
+    LEFT JOIN counts ON counts.label = names.name
+    LEFT JOIN defaults ON defaults.name = names.name
+    ORDER BY names.name
+  `).all({ ':now': now, ':defaults': JSON.stringify(DEFAULT_LABELS) });
+}
+
+function createLabel(value) {
+  const name = typeof value === 'string' ? value.trim().normalize('NFC') : '';
+  if (!name || name.length > 60 || /[\p{Cc}]/u.test(name)) {
+    throw httpError(400, 'Saisis un nom de libellé de 1 à 60 caractères.');
+  }
+  const keyOf = (label) => label.trim().normalize('NFC').toLocaleLowerCase('fr');
+  const key = keyOf(name);
+  const existing = db.prepare(`
+    SELECT DISTINCT value AS label FROM emails, json_each(json_insert(extra_labels, '$[#]', label))
+  `).all();
+  if (DEFAULT_LABELS.some((label) => keyOf(label) === key)
+      || existing.some(({ label }) => keyOf(label) === key)
+      || !db.prepare('INSERT OR IGNORE INTO labels (name_key, name) VALUES (?, ?)').run(key, name).changes) {
+    throw httpError(409, 'Ce libellé existe déjà.');
+  }
+  return name;
 }
 
 function listEmails(view, now = nowISO(), includeUpcoming = false) {
@@ -516,7 +568,7 @@ function withConversationSummaries(emails, now) {
   const rows = db.prepare(`
     WITH selected(id) AS (SELECT value FROM json_each(:ids)),
          threads(id) AS (SELECT value FROM json_each(:anchors))
-    SELECT e.id, e.thread_id, e.sender_name, e.sender_email, e.folder, e.is_read, e.scheduled_at,
+    SELECT e.id, e.thread_id, e.sender_name, e.sender_email, e.folder, e.is_read, e.scheduled_at, e.label, e.extra_labels,
            (SELECT count(*) FROM attachments WHERE email_id = e.id) AS attachment_count,
            (SELECT json_group_array(json_object('id', id, 'name', name))
             FROM (SELECT id, name FROM attachments WHERE email_id = e.id ORDER BY id LIMIT 2)) AS files
@@ -528,11 +580,12 @@ function withConversationSummaries(emails, now) {
   for (const row of rows) {
     const id = threadKey(row, now);
     if (!groups.has(id)) {
-      groups.set(id, { id, count: 0, unread: false, senders: new Map(), attachments: [], attachmentCount: 0 });
+      groups.set(id, { id, count: 0, unread: false, senders: new Map(), attachments: [], attachmentCount: 0, labels: new Set() });
     }
     const group = groups.get(id);
     group.count++;
     group.attachmentCount += row.attachment_count;
+    for (const label of withLabels(row).labels) group.labels.add(label);
     group.unread ||= !row.is_read;
     const senderKey = (row.sender_email || row.sender_name).trim().toLowerCase();
     if (!group.senders.has(senderKey)) group.senders.set(senderKey, { name: row.sender_name, email: row.sender_email });
@@ -544,7 +597,7 @@ function withConversationSummaries(emails, now) {
   }
   return emails.map((email) => {
     const group = groups.get(threadKey(email, now));
-    return { ...email, conversation: { ...group, senders: [...group.senders.values()] } };
+    return { ...email, conversation: { ...group, senders: [...group.senders.values()], labels: [...group.labels] } };
   });
 }
 
@@ -904,6 +957,12 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (p === '/api/labels' && req.method === 'POST') {
+      const body = await readBody(req, 2048);
+      const label = createLabel(body?.name);
+      return json(res, 201, { label, labelCounts: labelCounts(nowISO()) });
+    }
+
     if (p === '/api/state' && req.method === 'GET') {
       const view = url.searchParams.get('view') || 'inbox';
       const now = nowISO();
@@ -1197,8 +1256,16 @@ const server = http.createServer(async (req, res) => {
           sets.push('folder = ?');
           values.push(folder);
         }
-        if ('label' in b) {
-          sets.push('label = ?');
+        if ('labels' in b) {
+          if (!Array.isArray(b.labels) || b.labels.some((name) =>
+            typeof name !== 'string' || !name.trim() || name.trim().length > 60 || /[\p{Cc}]/u.test(name.trim()))) {
+            return json(res, 400, { error: 'Liste de libellés invalide.' });
+          }
+          const names = [...new Set(b.labels.map((name) => name.trim()))];
+          sets.push('label = ?', 'extra_labels = ?');
+          values.push(names[0] || 'Boîte de réception', JSON.stringify(names.slice(1)));
+        } else if ('label' in b) {
+          sets.push('label = ?', "extra_labels = '[]'");
           values.push(clean(b.label, 60).trim() || 'Boîte de réception');
         }
         if ('subject' in b) {
@@ -1230,6 +1297,7 @@ const server = http.createServer(async (req, res) => {
           if (editsAttachments) replaceEmailAttachments(id, b.attachments);
           updated = getEmail(id);
           if (editsAttachments || 'subject' in b || 'body' in b) updated = emailDetails(updated);
+          else updated = withLabels(updated);
           if (editsAttachments) db.exec('COMMIT');
         } catch (err) {
           if (editsAttachments) db.exec('ROLLBACK');

@@ -226,6 +226,11 @@ function rowHTML(email) {
   const preview = `<span class="row__preview">${highlightSearch(snippet, query)}</span>`;
   const folder = pending ? (email.is_snoozed ? 'En attente' : 'Planifié')
     : ({ inbox: 'Boîte de réception', archive: 'Archives', trash: 'Corbeille' })[email.folder];
+  const labels = [...new Set([...messageLabels(email), ...(conversation?.labels || [])])]
+    .filter((label) => label !== 'Boîte de réception');
+  if (!labels.length && search && folder) labels.push(folder);
+  const labelChips = labels.slice(0, 2).map((label) =>
+    `<span class="row__folder" title="${escapeHTML(label)}">${escapeHTML(label)}</span>`).join('');
   const sender = count > 1 ? conversationSenders(conversation.senders) : email.sender_name;
   return `
     <div class="row ${unread ? 'is-unread' : ''} ${sel.has(String(email.id)) ? 'is-selected' : ''}" data-id="${email.id}">
@@ -238,8 +243,9 @@ function rowHTML(email) {
           ${count > 1 ? `<span class="row__thread-count" aria-label="${count} messages">${count}</span>` : ''}
         </div>
         <span class="row__subject">${highlightSearch(count > 1 ? threadSubject(email.subject) : email.subject || '(sans objet)', query)}</span>
-        ${search && folder
-          ? `<div class="row__previewline">${preview}<span class="row__folder">${folder}</span></div>`
+        ${labels.length
+          ? `<div class="row__previewline">${preview}<span class="row__labels">${labelChips}${labels.length > 2
+            ? `<span class="row__more-labels" aria-label="${labels.length - 2} autres libellés">+${labels.length - 2}</span>` : ''}</span></div>`
           : preview}
       </div>
       <div class="row__meta">
@@ -257,6 +263,16 @@ function rowHTML(email) {
       </div>
       ${rowAttachmentChips(conversation)}
     </div>`;
+}
+
+function messageLabels(email) {
+  return (email.labels || [email.label]).filter((label) => label && label !== 'Boîte de réception');
+}
+
+function renderReadLabels(email) {
+  const labels = messageLabels(email);
+  if (!labels.length) labels.push('Boîte de réception');
+  $('#readLabels').innerHTML = labels.map((label) => `<span class="chip">${escapeHTML(label)}</span>`).join('');
 }
 
 function threadSubject(subject) {
@@ -379,6 +395,19 @@ function formatCount(count) {
 }
 
 function renderDrawer() {
+  const container = $('#customLabels');
+  const custom = state.labelCounts.filter((entry) => entry.custom).map((entry) => entry.label)
+    .sort((a, b) => a.localeCompare(b, 'fr'));
+  if (custom.length !== container.children.length
+      || custom.some((label, index) => container.children[index].dataset.drawer !== `label:${label}`)) {
+    container.innerHTML = custom.map((label) => {
+      const name = escapeHTML(label);
+      return `<button class="navitem" type="button" data-drawer="label:${name}" title="${name}">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-label"/></svg>
+        <span class="navitem__label">${name}</span><span class="navitem__count" data-label-count="${name}"></span>
+      </button>`;
+    }).join('');
+  }
   const labels = new Map(state.labelCounts.map((entry) => [entry.label, entry]));
   const current = state.title ? `label:${state.title}` : state.view;
   document.querySelectorAll('#drawer [data-drawer]').forEach((item) => {
@@ -396,6 +425,13 @@ function renderDrawer() {
     count.textContent = category && value ? `${formatCount(value)} nouv.` : formatCount(value);
     count.hidden = !value;
   });
+}
+
+function availableLabels(current = '') {
+  const names = new Set(state.labelCounts.map((entry) => entry.label));
+  names.delete('Boîte de réception');
+  if (current && current !== 'Boîte de réception') names.add(current);
+  return ['Boîte de réception', ...[...names].sort((a, b) => a.localeCompare(b, 'fr'))];
 }
 
 function emailsForSearch() {
@@ -430,7 +466,7 @@ function matchesSearchLabel(email, key) {
   if (key === 'starred') return email.is_starred && email.folder !== 'trash';
   if (key === 'mail') return email.folder !== 'trash';
   if (key.startsWith('folder:')) return email.folder === key.slice(7);
-  return email.label === key.slice(6);
+  return (email.labels || [email.label]).includes(key.slice(6));
 }
 
 function matchesSearchPerson(addresses, name, value) {
@@ -562,7 +598,7 @@ async function load({ refresh = false } = {}) {
 
   const inboxCategory = title !== 'Achats' && Object.hasOwn(CATEGORIES, title);
   const emails = title && !search
-    ? data.emails.filter((m) => m.label === title && (inboxCategory ? m.folder === 'inbox' : m.folder !== 'trash'))
+    ? data.emails.filter((m) => (m.labels || [m.label]).includes(title) && (inboxCategory ? m.folder === 'inbox' : m.folder !== 'trash'))
     : data.emails;
   const labelCounts = data.labelCounts || [];
   const sameView = loadedView === viewKey;
@@ -642,7 +678,7 @@ async function openEmail(id, { fromThread = false } = {}) {
   updateReadDate(email.scheduled_at);
   $('#readBody').textContent = email.body || '';
   renderReadAttachments(email);
-  $('#readLabel').textContent = email.label || 'Boîte de réception';
+  renderReadLabels(email);
   $('#readVerified').style.display = email.verified ? '' : 'none';
 
   const star = $('#readStar');
@@ -704,6 +740,8 @@ const readOptions = $('#readOptions');
 const readAction = $('#readAction');
 const readActionDate = $('#readActionDate');
 const readActionChoice = $('#readActionChoice');
+const readActionLabels = $('#readActionLabels');
+const readLabelChoices = $('#readLabelChoices');
 const readActionError = $('#readActionError');
 const readActionSubmit = $('#readActionSubmit');
 
@@ -723,13 +761,15 @@ const MAIL_FOLDERS = [
 function openReadAction(action) {
   const { title, field, submit } = READ_ACTIONS[action];
   const usesDate = action === 'date' || action === 'snooze';
+  const usesLabels = action === 'label';
   readAction.dataset.action = action;
   $('#readActionTitle').textContent = title;
   readActionSubmit.textContent = submit;
   $('#readActionChoiceLabel').textContent = usesDate ? '' : field;
   $('#readActionDateLabel').textContent = usesDate ? field : '';
-  $('#readActionChoiceField').hidden = readActionChoice.disabled = usesDate;
+  $('#readActionChoiceField').hidden = readActionChoice.disabled = usesDate || usesLabels;
   $('#readActionDateField').hidden = readActionDate.disabled = !usesDate;
+  readActionLabels.hidden = readActionLabels.disabled = !usesLabels;
   readActionDate.value = action === 'date' ? dateInputValue(state.current.scheduled_at) : '';
   readActionDate.setCustomValidity('');
   readActionError.hidden = true;
@@ -737,13 +777,15 @@ function openReadAction(action) {
     readActionChoice.replaceChildren(...MAIL_FOLDERS.map(([value, name]) => new Option(name, value)));
     readActionChoice.value = state.current.folder;
   }
-  if (action === 'label') {
-    const labels = new Set([...Array.from($('#fLabel').options, (option) => option.value), state.current.label]);
-    readActionChoice.replaceChildren(...Array.from(labels, (label) => new Option(label, label)));
-    readActionChoice.value = state.current.label;
+  if (usesLabels) {
+    const assigned = messageLabels(state.current);
+    const choices = [...new Set([...assigned, ...availableLabels().slice(1)])];
+    readLabelChoices.innerHTML = choices.map((name) =>
+      `<label><input type="checkbox" name="label" value="${escapeHTML(name)}"${assigned.includes(name) ? ' checked' : ''}>
+        <span>${escapeHTML(name)}</span></label>`).join('');
   }
   readAction.showModal();
-  (usesDate ? readActionDate : readActionChoice).focus();
+  (usesDate ? readActionDate : usesLabels ? readLabelChoices.querySelector('input') : readActionChoice)?.focus();
 }
 
 readOptions.addEventListener('click', (e) => {
@@ -770,7 +812,7 @@ $('#readActionForm').addEventListener('submit', async (e) => {
   const action = readAction.dataset.action;
   const choice = readActionChoice.value;
   let payload = { folder: choice };
-  if (action === 'label') payload = { label: choice };
+  if (action === 'label') payload = { labels: new FormData(e.currentTarget).getAll('label') };
   if (action === 'date' || action === 'snooze') {
     const date = new Date(readActionDate.value);
     const now = Date.now();
@@ -797,8 +839,8 @@ $('#readActionForm').addEventListener('submit', async (e) => {
     await patchCurrent(payload);
     readAction.close();
     if (action === 'label') {
-      $('#readLabel').textContent = state.current.label;
-      toast('Libellé mis à jour');
+      renderReadLabels(state.current);
+      toast('Libellés mis à jour');
     } else if (action === 'date') {
       toast('Date et heure mises à jour');
     } else {
@@ -1264,7 +1306,7 @@ function openCompose(prefill = {}) {
   $('#fBody').value = prefill.body ?? '';
   const label = prefill.label ?? 'Boîte de réception';
   const labels = $('#fLabel');
-  if (![...labels.options].some((option) => option.value === label)) labels.add(new Option(label, label));
+  labels.replaceChildren(...availableLabels(label).map((name) => new Option(name)));
   labels.value = label;
   $('#fTemplate').value = '';
   $('#fDate').value = '';
@@ -1489,6 +1531,11 @@ function cancelPress() {
 /* --------------------------------------------------------------- events */
 
 const drawer = $('#drawer');
+const createLabelDialog = $('#createLabelDialog');
+const labelName = $('#labelName');
+const createLabelError = $('#createLabelError');
+const saveLabel = $('#saveLabel');
+const cancelCreateLabel = $('#cancelCreateLabel');
 let drawerSwipe = null;
 
 function resetDrawerSwipe() {
@@ -1510,6 +1557,43 @@ function setDrawer(open) {
 }
 
 $('#btnMenu').addEventListener('click', () => setDrawer(!app.classList.contains('is-drawer-open')));
+$('#btnCreateLabel').addEventListener('click', () => {
+  setDrawer(false);
+  $('#createLabelForm').reset();
+  createLabelError.hidden = true;
+  saveLabel.disabled = true;
+  createLabelDialog.showModal();
+});
+labelName.addEventListener('input', () => {
+  createLabelError.hidden = true;
+  saveLabel.disabled = !labelName.value.trim();
+});
+cancelCreateLabel.addEventListener('click', () => createLabelDialog.close());
+createLabelDialog.addEventListener('cancel', (event) => {
+  if (cancelCreateLabel.disabled) event.preventDefault();
+});
+$('#createLabelForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (saveLabel.disabled) return;
+  saveLabel.disabled = cancelCreateLabel.disabled = true;
+  labelName.readOnly = true;
+  createLabelError.hidden = true;
+  try {
+    const data = await api('/api/labels', { method: 'POST', body: JSON.stringify({ name: labelName.value }) });
+    state.labelCounts = data.labelCounts;
+    renderDrawer();
+    createLabelDialog.close();
+    toast('Libellé créé');
+    refreshMail();
+  } catch (error) {
+    createLabelError.textContent = error.message;
+    createLabelError.hidden = false;
+    labelName.focus();
+  } finally {
+    labelName.readOnly = cancelCreateLabel.disabled = false;
+    saveLabel.disabled = !labelName.value.trim();
+  }
+});
 $('#scrim').addEventListener('click', () => {
   setDrawer(false);
   closeCompose();
@@ -1836,7 +1920,7 @@ TEMPLATES.forEach((template) => $('#fTemplate').add(new Option(template.name, te
 
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
-  if (readAction.open || readOptions.matches(':popover-open') || composeOptions.matches(':popover-open') || $('#searchFilterDialog').open) return;
+  if (readAction.open || createLabelDialog.open || readOptions.matches(':popover-open') || composeOptions.matches(':popover-open') || $('#searchFilterDialog').open) return;
   if (selMode) return exitSelection();
   if ($('#contactSheet').classList.contains('is-open')) return closeContactSheet();
   if ($('#contactsPanel').classList.contains('is-open')) return closeContacts();
@@ -1924,7 +2008,7 @@ function searchDateBounds(date) {
 }
 
 function searchLabelOptions() {
-  const labels = new Set([...Array.from($('#fLabel').options, (option) => option.value), ...state.labelCounts.map((entry) => entry.label)]);
+  const labels = new Set(availableLabels());
   for (const [, title] of SYSTEM_SEARCH_LABELS) labels.delete(title);
   const known = SYSTEM_SEARCH_LABELS.filter(([id]) => !id.startsWith('folder:'));
   const folders = SYSTEM_SEARCH_LABELS.filter(([id]) => id.startsWith('folder:'));

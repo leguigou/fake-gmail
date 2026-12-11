@@ -338,6 +338,10 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-trash"/></svg>
           <span>Corbeille</span><span class="navitem__count" data-count="trash"></span>
         </button>
+        <button class="navitem" id="btnCreateLabel" type="button" aria-haspopup="dialog">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6Z"/></svg>
+          <span>Créer un libellé</span>
+        </button>
         <button class="navitem" data-drawer="label:Bande annonce">
           <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-label"/></svg>
           <span>Bande annonce</span><span class="navitem__count" data-label-count="Bande annonce"></span>
@@ -346,6 +350,7 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-label"/></svg>
           <span>Tournage</span><span class="navitem__count" data-label-count="Tournage"></span>
         </button>
+        <div id="customLabels"></div>
       </div>
       <div class="drawer__group drawer__group--contacts">
         <button class="navitem" data-drawer="contacts">
@@ -355,6 +360,21 @@
       </div>
     </nav>
   </aside>
+
+  <dialog class="read-action" id="createLabelDialog" aria-labelledby="createLabelTitle">
+    <form id="createLabelForm">
+      <h2 id="createLabelTitle">Nouveau libellé</h2>
+      <label class="read-action__field">
+        <span>Nom du libellé</span>
+        <input id="labelName" type="text" maxlength="60" autocomplete="off" required autofocus>
+      </label>
+      <p class="read-action__error" id="createLabelError" role="alert" hidden></p>
+      <div class="read-action__buttons">
+        <button type="button" id="cancelCreateLabel">Annuler</button>
+        <button type="submit" id="saveLabel" disabled>Enregistrer</button>
+      </div>
+    </form>
+  </dialog>
 
   <!-- ==================== contacts ==================== -->
   <section class="panel" id="contactsPanel" aria-label="Contacts">
@@ -461,6 +481,9 @@
           <label id="readActionChoiceLabel" for="readActionChoice"></label>
           <select id="readActionChoice" required></select>
         </div>
+        <fieldset class="read-action__labels" id="readActionLabels" aria-label="Libellés du message" hidden>
+          <div id="readLabelChoices"></div>
+        </fieldset>
         <label class="read-action__field" id="readActionDateField" hidden>
           <span id="readActionDateLabel"></span>
           <input id="readActionDate" type="datetime-local" step="60" required disabled>
@@ -474,7 +497,7 @@
     </dialog>
     <div class="read__scroll">
       <div class="read__subjectwrap">
-        <h1 class="read__subject"><span id="readSubject">Objet du message</span><svg class="chip__chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 3.5H16L22 12L16 20.5H2L8 12Z"/></svg><span class="chip" id="readChip"><span id="readLabel">Boîte de réception</span></span></h1>
+        <h1 class="read__subject"><span id="readSubject">Objet du message</span><svg class="chip__chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 3.5H16L22 12L16 20.5H2L8 12Z"/></svg><span id="readLabels"></span></h1>
         <button class="row__star read__star" id="readStar" aria-label="Suivre">
           <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-star"/></svg>
         </button>
@@ -612,18 +635,6 @@
           <span>Libellé</span>
           <select id="fLabel">
             <option>Boîte de réception</option>
-            <option>Bande annonce</option>
-            <option>Achats</option>
-            <option>Promotions</option>
-            <option>Réseaux sociaux</option>
-            <option>Notifications</option>
-            <option>Famille</option>
-            <option>Avocat</option>
-            <option>Important</option>
-            <option>Déplacement</option>
-            <option>Envoyés</option>
-            <option>Brouillons</option>
-            <option>Tournage</option>
           </select>
         </label>
         <label class="field" data-compose-field="date" hidden>
