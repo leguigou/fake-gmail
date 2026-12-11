@@ -25,6 +25,7 @@ const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const MAX_FILE_BYTES = 10 * 1024 ** 2;
 const MAX_ATTACHMENT_BYTES = 20 * 1024 ** 2;
 const MAX_ATTACHMENTS = 10;
+const MAX_EMAIL_REQUEST_BYTES = Math.ceil(MAX_ATTACHMENT_BYTES * 4 / 3) + 1_000_000;
 const trustedProxies = new BlockList();
 for (const entry of (process.env.ACCESS_TRUSTED_PROXIES || '').split(',').map((value) => value.trim()).filter(Boolean)) {
   const [address, prefix, extra] = entry.split('/');
@@ -600,15 +601,22 @@ function threadMembers(email, now) {
   `).all({ ':selected': email.id, ':anchor': email.thread_id ?? email.id, ':now': now });
 }
 
-function readAttachments(items = []) {
+function readAttachments(items = [], emailId = null) {
   if (!Array.isArray(items)) throw httpError(400, 'Liste de pièces jointes invalide.');
   if (items.length > MAX_ATTACHMENTS) throw httpError(413, 'Ajoutez au maximum 10 fichiers.');
   let total = 0;
+  const kept = new Set();
   return items.map((item) => {
     let file;
     if (Number.isSafeInteger(item?.id)) {
-      file = db.prepare('SELECT name, content FROM attachments WHERE id = ?').get(item.id);
-      if (!file) throw httpError(400, 'Une pièce jointe à transférer est introuvable.');
+      file = emailId === null
+        ? db.prepare('SELECT name, content FROM attachments WHERE id = ?').get(item.id)
+        : db.prepare('SELECT id, name, content FROM attachments WHERE id = ? AND email_id = ?').get(item.id, emailId);
+      if (!file) throw httpError(400, 'Une pièce jointe est introuvable.');
+      if (emailId !== null) {
+        if (kept.has(file.id)) throw httpError(400, 'Une pièce jointe est indiquée plusieurs fois.');
+        kept.add(file.id);
+      }
     } else {
       const { name, data } = item || {};
       if (typeof name !== 'string' || typeof data !== 'string'
@@ -623,6 +631,17 @@ function readAttachments(items = []) {
     if (total > MAX_ATTACHMENT_BYTES) throw httpError(413, 'Les fichiers dépassent 20 Mo au total.');
     return file;
   });
+}
+
+function replaceEmailAttachments(id, items) {
+  const attachments = readAttachments(items, id);
+  const kept = attachments.filter((file) => file.id !== undefined).map((file) => file.id);
+  db.prepare('DELETE FROM attachments WHERE email_id = ? AND id NOT IN (SELECT value FROM json_each(?))')
+    .run(id, JSON.stringify(kept));
+  const insert = db.prepare('INSERT INTO attachments (email_id, name, content) VALUES (?, ?, ?)');
+  for (const file of attachments) {
+    if (file.id === undefined) insert.run(id, file.name, file.content);
+  }
 }
 
 /* -------------------------------------------------------------- seed data */
@@ -1077,7 +1096,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (p === '/api/emails' && req.method === 'POST') {
-      const b = await readBody(req, Math.ceil(MAX_ATTACHMENT_BYTES * 4 / 3) + 1_000_000);
+      const b = await readBody(req, MAX_EMAIL_REQUEST_BYTES);
       if (!clean(b.sender_name).trim() || !clean(b.subject).trim()) {
         return json(res, 400, { error: 'sender_name et subject sont requis' });
       }
@@ -1161,7 +1180,8 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (req.method === 'PATCH') {
-        const b = await readBody(req);
+        const b = await readBody(req, MAX_EMAIL_REQUEST_BYTES);
+        if (!b || typeof b !== 'object' || Array.isArray(b)) return json(res, 400, { error: 'Modifications invalides.' });
         const sets = [];
         const values = [];
         if ('is_read' in b) {
@@ -1181,6 +1201,18 @@ const server = http.createServer(async (req, res) => {
           sets.push('label = ?');
           values.push(clean(b.label, 60).trim() || 'Boîte de réception');
         }
+        if ('subject' in b) {
+          if (typeof b.subject !== 'string' || !clean(b.subject, 300).trim()) {
+            return json(res, 400, { error: 'L’objet du message est requis.' });
+          }
+          sets.push('subject = ?');
+          values.push(clean(b.subject, 300).trim());
+        }
+        if ('body' in b) {
+          if (typeof b.body !== 'string') return json(res, 400, { error: 'Le contenu du message est invalide.' });
+          sets.push('body = ?');
+          values.push(clean(b.body, 20000));
+        }
         if ('scheduled_at' in b) {
           const date = typeof b.scheduled_at === 'string' || typeof b.scheduled_at === 'number'
             ? new Date(b.scheduled_at) : new Date(NaN);
@@ -1188,11 +1220,23 @@ const server = http.createServer(async (req, res) => {
           sets.push('scheduled_at = ?', 'is_snoozed = ?');
           values.push(date.toISOString(), b.is_snoozed === true ? 1 : 0);
         }
-        if (!sets.length) return json(res, 400, { error: 'rien à mettre à jour' });
-        values.push(id);
-        db.prepare(`UPDATE emails SET ${sets.join(', ')} WHERE id = ?`).run(...values);
+        const editsAttachments = 'attachments' in b;
+        if (!sets.length && !editsAttachments) return json(res, 400, { error: 'rien à mettre à jour' });
+        if (editsAttachments) db.exec('BEGIN IMMEDIATE');
+        let updated;
+        try {
+          if (!getEmail(id)) throw httpError(404, 'Message introuvable.');
+          if (sets.length) db.prepare(`UPDATE emails SET ${sets.join(', ')} WHERE id = ?`).run(...values, id);
+          if (editsAttachments) replaceEmailAttachments(id, b.attachments);
+          updated = getEmail(id);
+          if (editsAttachments || 'subject' in b || 'body' in b) updated = emailDetails(updated);
+          if (editsAttachments) db.exec('COMMIT');
+        } catch (err) {
+          if (editsAttachments) db.exec('ROLLBACK');
+          throw err;
+        }
         if ('folder' in b || 'scheduled_at' in b) scheduleDelivery();
-        return json(res, 200, { email: getEmail(id), counts: badgeCounts() });
+        return json(res, 200, { email: updated, counts: badgeCounts() });
       }
 
       if (req.method === 'DELETE') {

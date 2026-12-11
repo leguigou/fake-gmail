@@ -752,6 +752,10 @@ readOptions.addEventListener('click', (e) => {
   readOptions.hidePopover();
   if (!state.current || !button.value) return;
   if (button.value === 'print') return window.print();
+  if (button.value === 'edit') {
+    const email = state.current;
+    return openCompose({ edit: email, subject: email.subject, body: email.body, attachments: email.attachments });
+  }
   openReadAction(button.value);
 });
 
@@ -1087,6 +1091,7 @@ const ATTACHMENT_DOWNLOAD_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><p
 const ATTACHMENT_REMOVE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>';
 let draftAttachments = [];
 let draftReplyTo = null;
+let draftEdit = null;
 
 function attachmentText(file) {
   const [size, unit] = file.size < 1024
@@ -1246,6 +1251,12 @@ $('#composeContactList').addEventListener('click', (event) => {
 });
 
 function openCompose(prefill = {}) {
+  draftEdit = prefill.edit ?? null;
+  const editing = Boolean(draftEdit);
+  compose.classList.toggle('is-editing', editing);
+  compose.setAttribute('aria-label', editing ? 'Modifier le message' : 'Nouveau message');
+  $('#composeEditTitle').hidden = !editing;
+  $('.compose__save-label').hidden = !editing;
   $('#fSender').value = prefill.sender ?? state.profile.name;
   $('#fSenderEmail').value = prefill.senderEmail ?? (prefill.sender ? draftSenderAddress(prefill.sender) : state.profile.email);
   recipientField.value = prefill.recipient ?? '';
@@ -1266,6 +1277,10 @@ function openCompose(prefill = {}) {
   updateSendLabel();
   compose.classList.add('is-open');
   compose.querySelector('.compose__scroll').scrollTop = 0;
+  if (editing) {
+    $('#composeEditTitle').focus({ preventScroll: true });
+    return;
+  }
   (prefill.subject && prefill.recipient ? $('#fBody') : recipientField).focus({ preventScroll: true });
   api('/api/contacts').then(({ contacts }) => {
     composeContacts = contacts;
@@ -1281,6 +1296,10 @@ function closeCompose() {
   $('#composeSuggestions').hidden = true;
   draftAttachments = [];
   draftReplyTo = null;
+  if (draftEdit && $('#readPanel').classList.contains('is-open')) {
+    $('#readPanel [popovertarget="readOptions"]').focus({ preventScroll: true });
+  }
+  draftEdit = null;
 }
 
 function updateSendLabel() {
@@ -1288,7 +1307,7 @@ function updateSendLabel() {
   if (send.disabled) return;
   const value = $('#fDate').value;
   const future = value && new Date(value).getTime() > Date.now();
-  send.title = future ? 'Planifier' : 'Envoyer';
+  send.title = draftEdit ? 'Enregistrer' : future ? 'Planifier' : 'Envoyer';
   send.setAttribute('aria-label', send.title);
   $('#composeSendIcon').setAttribute('href', future ? '#icon-scheduled' : '#icon-send');
 }
@@ -1305,17 +1324,29 @@ async function submitCompose() {
   const label = $('#fLabel').value;
   const when = $('#fDate').value;
   const replyTo = draftReplyTo;
+  const edit = draftEdit;
 
-  if (!sender || !subject) {
-    toast('Il manque l’expéditeur ou l’objet');
+  if (!subject || (!edit && !sender)) {
+    toast(edit ? 'L’objet du message est requis.' : 'Il manque l’expéditeur ou l’objet');
+    $('#fSubject').focus();
     return;
   }
-  if (!senderField.validity.valid) {
+  if (!edit && !senderField.validity.valid) {
     showComposeSender(true);
     senderField.reportValidity();
     return;
   }
-  if (!recipientField.reportValidity()) return;
+  if (!edit && !recipientField.reportValidity()) return;
+
+  const changes = {};
+  const originalFiles = edit?.attachments || [];
+  const filesChanged = Boolean(edit) && (draftAttachments.length !== originalFiles.length
+    || draftAttachments.some((file, index) => file.id !== originalFiles[index].id));
+  if (edit) {
+    if (subject !== edit.subject) changes.subject = subject;
+    if (body !== (edit.body || '')) changes.body = body;
+    if (!filesChanged && !Object.keys(changes).length) return closeCompose();
+  }
 
   let iso = when ? new Date(when) : new Date();
   if (Number.isNaN(iso.getTime()) || iso.getTime() < Date.now() - 60_000) iso = new Date();
@@ -1324,22 +1355,31 @@ async function submitCompose() {
   $('#btnAttach').disabled = true;
   $('#draftAttachments').inert = true;
   send.setAttribute('aria-label', 'Enregistrement…');
+  let editedEmail;
   try {
-    const attachments = await Promise.all(draftAttachments.map(encodeAttachment));
-    await api('/api/emails', {
-      method: 'POST',
-      body: JSON.stringify({
-        sender_name: sender,
-        sender_email: senderEmail,
-        recipient,
-        subject,
-        body,
-        label,
-        scheduled_at: iso.toISOString(),
-        reply_to: replyTo ?? undefined,
-        attachments,
-      }),
-    });
+    if (edit) {
+      if (filesChanged) changes.attachments = await Promise.all(draftAttachments.map(encodeAttachment));
+      ({ email: editedEmail } = await api(`/api/emails/${edit.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(changes),
+      }));
+    } else {
+      const attachments = await Promise.all(draftAttachments.map(encodeAttachment));
+      await api('/api/emails', {
+        method: 'POST',
+        body: JSON.stringify({
+          sender_name: sender,
+          sender_email: senderEmail,
+          recipient,
+          subject,
+          body,
+          label,
+          scheduled_at: iso.toISOString(),
+          reply_to: replyTo ?? undefined,
+          attachments,
+        }),
+      });
+    }
   } catch (err) {
     toast(err.message);
     return;
@@ -1350,6 +1390,19 @@ async function submitCompose() {
     updateSendLabel();
   }
   closeCompose();
+  if (editedEmail) {
+    if (state.current?.id === editedEmail.id) {
+      state.current = editedEmail;
+      state.thread = state.thread.map((message) => message.id === editedEmail.id
+        ? { ...message, ...editedEmail, has_attachments: editedEmail.attachments.length > 0 } : message);
+      $('#readBody').textContent = editedEmail.body || '';
+      renderReadThread();
+      renderReadAttachments(editedEmail);
+    }
+    toast('Message modifié');
+    await load().catch((err) => toast(err.message));
+    return;
+  }
   closeRead();
   const future = iso.getTime() > Date.now();
   toast(future ? 'Message planifié' : 'Message reçu');

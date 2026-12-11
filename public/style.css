@@ -950,6 +950,12 @@ a.attachment-item:hover { background: var(--drawer); }
 .compose__toolbar { justify-content: space-between; flex: 0 0 auto; min-height: 64px; padding: 6px 6px 6px 4px; }
 .compose__actions { gap: clamp(0px, 1.4vw, 6px); }
 .compose__send { color: var(--accent); }
+.compose__edit-title { flex: 1 1 auto; margin: 0 4px; font-size: 15px; font-weight: 600; }
+.compose.is-editing :is(#btnComposeTemplate, [popovertarget="composeOptions"], #btnComposeSender, #composeRecipients, .compose__send svg) {
+  display: none;
+}
+.compose.is-editing .compose__send { width: auto; padding: 0 10px; border-radius: 22px; font-size: 14px; font-weight: 600; }
+.compose.is-editing .compose__send:disabled { opacity: .55; }
 .compose #btnAttach.has-files { color: var(--accent); }
 .compose__options { width: min(250px, calc(100% - 16px)); }
 .compose__scroll { min-height: 0; overscroll-behavior: contain; }
